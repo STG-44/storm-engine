@@ -2772,6 +2772,72 @@ fn configured_rigging_formats_attributes_and_uses_original_sail_power() -> Resul
 }
 
 #[test]
+fn character_animation_keeper_pins_the_original_descriptor_names() -> Result<()> {
+    let temp = Temporary::new()?;
+    let assets = temp.0.join("RESOURCE/Animation");
+    std::fs::create_dir_all(&assets)?;
+    for (name, skeleton) in [("Man", "Male.AN"), ("TownGirl", "Female.AN")] {
+        let definition =
+            format!("; Скелет\nanimation = {skeleton}\n[idle]\nstart_time = 0\nend_time = 0\n");
+        let (definition, _, _) = encoding_rs::WINDOWS_1251.encode(&definition);
+        std::fs::write(assets.join(format!("{name}.ANI")), definition)?;
+        let words = [
+            1_u32,
+            1,
+            15.0_f32.to_bits(),
+            u32::MAX,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1.0_f32.to_bits(),
+        ];
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        std::fs::write(assets.join(skeleton), bytes)?;
+    }
+    std::fs::write(temp.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        temp.0.join("main.c"),
+        r#"
+        object Kipper, duplicate;
+        #event_handler("release", "Release");
+        #event_handler("recreate", "Recreate");
+        void Main() {
+            Recreate();
+            Trace("duplicate=" + CreateEntity(&duplicate, "CharacterAnimationKipper"));
+        }
+        void Release() { DeleteClass(&Kipper); }
+        void Recreate() { CreateEntity(&Kipper, "CharacterAnimationKipper"); }
+        "#,
+    )?;
+    let game = GameDirectory::open(&temp.0)?;
+    let trace = Trace::default();
+    let mut engine = Startup::load(&game)?.engine(&game, ScriptEncoding::Utf8, host(&trace)?)?;
+    engine.frame(0)?;
+    assert_eq!(trace.take(), ["script:duplicate=0"]);
+    let man = engine.host.character_animation("man").unwrap();
+    let woman = engine.host.character_animation("TOWNGIRL").unwrap();
+    assert_eq!(man.skeleton.fps, 15.0);
+    assert_eq!(woman.skeleton.parents, [None]);
+    assert_eq!(man.clip("idle")?.last, 0);
+    assert!(engine.host.character_animation("woman").is_none());
+    let mut message = Message::new("", vec![])?;
+    engine.emit_event("release", &mut message)?;
+    assert!(engine.host.character_animation("man").is_none());
+    engine.frame(0)?;
+    engine.emit_event("recreate", &mut message)?;
+    let replacement = engine.host.character_animation("man").unwrap();
+    assert!(!std::rc::Rc::ptr_eq(&man, &replacement));
+    assert!(engine.host.character_animation("towngirl").is_some());
+    Ok(())
+}
+
+#[test]
 fn interface_folder_functions_handle_legacy_profile_paths() -> Result<()> {
     let temp = Temporary::new()?;
     std::fs::create_dir(temp.0.join("sAvE"))?;

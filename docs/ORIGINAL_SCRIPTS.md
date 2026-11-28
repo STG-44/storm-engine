@@ -493,8 +493,12 @@ The original colony crew initialization uses `abs`, which preserves the
 operand's integer or floating-point type.
 The replay initializes 1,001 location definitions, completes the new-game
 setup, and reaches `Sharlie_Start` for the first location, `My_Campus`.
-It stops when `LoadMainCharacterInFirstLocationGroup` requests the
-unported `CharacterAnimationKipper` class.
+`CharacterAnimationKipper` holds the `man` and `towngirl` animation sets
+for the lifetime of its single live instance. The asset loader follows
+the skeleton filename in each ANI descriptor. The original replay loads
+8,698 frames from `man.an` and 3,410 from `woman.an` via `towngirl.ani`.
+The script then enters `LoadLocation` and stops at the unported native
+`location` entity. Animated character rendering remains pending.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

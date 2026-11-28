@@ -2,6 +2,7 @@
 //! This initial runtime slice does not yet run complete original game programs.
 mod astronomy;
 mod back_scene;
+mod character_animation;
 pub mod clock;
 mod coast_foam;
 mod config;
@@ -32,6 +33,7 @@ pub mod weather;
 mod window_settings;
 pub use window_settings::WindowSettings;
 pub mod model;
+pub use character_animation::CharacterAnimation;
 pub use config::Startup;
 pub use controls::ControlInput;
 pub use filesystem::{GameDirectory, GameSource, ScriptEncoding};
