@@ -184,11 +184,21 @@ impl Value {
             return Ok(self);
         }
         if op == Op::Add && (matches!(self, Self::String(_)) || matches!(rhs, Self::String(_))) {
+            // DATA::Plus appends an aref's scalar text, if it has one.
+            let rhs = match (&self, rhs) {
+                (Self::String(_), Self::AReference(reference)) => Self::String(
+                    reference
+                        .map(|attribute| attribute.value())
+                        .transpose()?
+                        .unwrap_or_default(),
+                ),
+                (_, value) => value,
+            };
             let stringify = |v: Self| -> Result<String> {
                 match v {
                     Self::String(s) => Ok(s),
                     Self::Int(n) => Ok(n.to_string()),
-                    _ => bail!("float/string concatenation is not ported yet"),
+                    _ => bail!("unsupported string concatenation operand {:?}", v.kind()),
                 }
             };
             let mut a = stringify(self)?;

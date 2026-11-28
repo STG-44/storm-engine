@@ -8,6 +8,7 @@
 pub mod animation;
 pub mod astronomy;
 pub mod geometry;
+pub mod location_patch;
 pub mod particle_project;
 pub mod particles;
 #[cfg(test)]

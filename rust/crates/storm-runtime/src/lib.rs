@@ -13,6 +13,7 @@ mod frame;
 mod host;
 pub mod interface;
 mod lightning;
+mod location;
 mod locator;
 mod particles;
 mod rain;

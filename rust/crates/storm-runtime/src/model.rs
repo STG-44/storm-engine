@@ -178,6 +178,27 @@ impl Models {
         Ok((path, Rc::new(asset)))
     }
 
+    pub(crate) fn load_into(&self, id: EntityId, name: &str, prefix: &str) -> Result<()> {
+        let (path, asset) = self.load_geometry(name, prefix)?;
+        let registry = self
+            .0
+            .models
+            .try_borrow()
+            .context("reentrant model registry")?;
+        let mut state = registry
+            .get(&id.raw())
+            .context("missing model owner")?
+            .try_borrow_mut()
+            .context("reentrant model state")?;
+        state.revision = state
+            .revision
+            .checked_add(1)
+            .context("model revision overflow")?;
+        state.geometry = Some(asset);
+        state.source = Some(path);
+        Ok(())
+    }
+
     pub(crate) fn load_sails(
         &self,
         entity: EntityId,
@@ -306,18 +327,7 @@ impl Entity for Actor {
                     .texture_path
                     .try_borrow()
                     .context("reentrant texture path")?;
-                let (path, asset) = self.shared.load_geometry(name, &prefix)?;
-                let mut state = self
-                    .state
-                    .try_borrow_mut()
-                    .context("reentrant model state")?;
-                let revision = state
-                    .revision
-                    .checked_add(1)
-                    .context("model revision overflow")?;
-                state.geometry = Some(asset);
-                state.source = Some(path);
-                state.revision = revision;
+                self.shared.load_into(self.id, name, &prefix)?;
                 Ok(1)
             }
             SET_POSITION => {

@@ -144,6 +144,7 @@ impl Startup {
             host.register_game_library(&library.name, game)?;
         }
         crate::locator::register(&mut host, game.clone())?;
+        crate::location::register(&mut host, game.clone())?;
         crate::particles::register(&mut host, game.clone())?;
         crate::sea::Seas::register(&mut host, game.clone())?;
         crate::coast_foam::CoastFoams::register(&mut host, game.clone())?;

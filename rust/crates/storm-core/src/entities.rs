@@ -63,6 +63,13 @@ pub trait Entity {
     ) -> Result<u64> {
         self.process_message(message)
     }
+    fn process_message_with_context(
+        &mut self,
+        message: &mut Message,
+        context: &mut EntityMessage<'_>,
+    ) -> Result<u64> {
+        self.process_message_with_attributes(message, context.store)
+    }
     fn attribute_changed(
         &mut self,
         _attributes: &AttributeStore,
@@ -76,6 +83,13 @@ pub trait Entity {
 /// Nested construction and manager operations use the same checked context.
 pub struct EntityInit<'a> {
     pub id: EntityId,
+    pub attributes: Option<AttributeId>,
+    pub store: &'a mut AttributeStore,
+    pub manager: &'a mut EntityManager,
+}
+
+/// The message recipient stays borrowed while it creates or messages other entities.
+pub struct EntityMessage<'a> {
     pub attributes: Option<AttributeId>,
     pub store: &'a mut AttributeStore,
     pub manager: &'a mut EntityManager,
@@ -534,20 +548,25 @@ impl EntityManager {
         message: &mut Message,
         attributes: &mut AttributeStore,
     ) -> Result<u64> {
-        let Some(entry) = self.entry_mut(id).filter(|e| e.valid) else {
+        let Some(entry) = self.entry(id).filter(|e| e.valid) else {
             return Ok(0);
         };
+        let (root, instance) = (entry.attributes, entry.entity.clone());
         ensure!(
-            entry
-                .attributes
-                .is_none_or(|root| attributes.get(root).is_some()),
+            root.is_none_or(|root| attributes.get(root).is_some()),
             "invalid entity attribute binding in message context"
         );
-        entry
-            .entity
+        instance
             .try_borrow_mut()
             .context("reentrant entity callback")?
-            .process_message_with_attributes(message, attributes)
+            .process_message_with_context(
+                message,
+                &mut EntityMessage {
+                    attributes: root,
+                    store: attributes,
+                    manager: self,
+                },
+            )
     }
 }
 

@@ -497,8 +497,21 @@ setup, and reaches `Sharlie_Start` for the first location, `My_Campus`.
 for the lifetime of its single live instance. The asset loader follows
 the skeleton filename in each ANI descriptor. The original replay loads
 8,698 frames from `man.an` and 3,410 from `woman.an` via `towngirl.ani`.
-The script then enters `LoadLocation` and stops at the unported native
-`location` entity. Animated character rendering remains pending.
+The original `LoadLocation` creates the native `location` entity. It
+loads the cabin, windows, locator model and selected lantern model for
+`My_Campus` through `MODELR`. The location owns its models and retires
+them on unload. It exports GM locator positions, axes and script-set
+radii and reads the character walk mesh from the original `.ptc` file.
+The location reports the mean vertex position to scripts that request
+`GetPatchMiddlePos`.
+The script VM appends attribute reference text to strings for the
+original locator radius loop. The Rust reader accepted all 334 PTC files
+in the local game resource set, covering both versions 1.00 and 1.01.
+An offscreen Metal capture uses the original loaded models with a fixed
+diagnostic camera. The original window rendering technique, baked static
+lighting and character movement on the walk mesh remain pending.
+The original replay reaches `CreateAnimals` after publishing the locators
+and stops at the unported native `Animals` class before character login.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

@@ -953,6 +953,116 @@ fn script_model_reloads_change_real_gpu_pixels_and_owner_removal_releases_cached
 }
 
 #[test]
+fn location_loads_models_locators_and_the_walk_patch_through_native_messages() -> Result<()> {
+    let files = fixture()?;
+    let folder = files.0.join("RESOURCE/MODELS/decks/cabin");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::copy(
+        files.0.join("RESOURCE/MODELS/root_yard.gm"),
+        folder.join("body.gm"),
+    )?;
+    let mut empty = [0u8; 72];
+    empty[..4].copy_from_slice(b"50.1");
+    let labels = with_labels(&empty, &[("rld", "entry", [1.25, 4.0, -3.5])]);
+    std::fs::write(folder.join("locators.gm"), labels)?;
+    let mut header = [0u32; 19];
+    header[0] = u32::from_le_bytes(*b"PTC ");
+    header[2] = u32::from_le_bytes(*b"1.00");
+    header[6..13].copy_from_slice(&[1, 3, 1, 1, 1, 1, 1]);
+    header[16] = 1.0_f32.to_bits();
+    header[18] = 1.0_f32.to_bits();
+    let mut patch: Vec<_> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+    patch.extend(
+        [0_u16, 1, 2, 0, u16::MAX, u16::MAX, u16::MAX, 0]
+            .into_iter()
+            .flat_map(u16::to_le_bytes),
+    );
+    for vertex in [
+        [0.0_f32, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+    ] {
+        patch.extend(vertex.into_iter().flat_map(f32::to_le_bytes));
+    }
+    patch.extend([0_u32, 1].into_iter().flat_map(u32::to_le_bytes));
+    patch.extend([0, 0, 0xff]);
+    std::fs::write(folder.join("walk.ptc"), &patch)?;
+    std::fs::write(folder.join("truncated.ptc"), &patch[..patch.len() - 1])?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, last;
+        #event_handler("unload","Unload");
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"ls",30140,"decks\cabin");
+            SendMessage(loc,"ls",30141,"alternate");
+            Trace("locators="+sti(SendMessage(loc,"lssll",30100,"locators","",10,0)));
+            Trace("model="+sti(SendMessage(loc,"lssl",30100,"body","",20)));
+            Trace("owner="+sti(SendMessage(loc,"le",30101,&last))+":"+IsEntity(last));
+            Trace("place="+sti(SendMessage(loc,"lss",30110,"RLD","ENTRY")));
+            loc.locators_radius.rld = 2.0;
+            loc.locators_radius.rld.entry = 0.75;
+            aref radii;
+            makearef(radii, loc.locators_radius);
+            aref group = GetAttributeN(radii, 0);
+            aref label = GetAttributeN(group, 0);
+            SendMessage(loc,"lsf",30125,GetAttributeName(group),stf(""+group));
+            SendMessage(loc,"lssf",30126,GetAttributeName(group),GetAttributeName(label),stf(""+label));
+            Trace("patch="+sti(SendMessage(loc,"ls",30120,"walk")));
+            float x, y, z;
+            SendMessage(loc,"lseee",30155,"GetPatchMiddlePos",&x,&y,&z);
+            int center = 0;
+            if (x==1.0/3.0 && y==0.0 && z==1.0/3.0) center = 1;
+            Trace("center="+center);
+            Trace("badpatch="+sti(SendMessage(loc,"ls",30120,"truncated")));
+            SendMessage(loc,"l",30130);
+            int entry = 0;
+            if (stf(loc.locators.rld.entry.x)==1.25 && stf(loc.locators.rld.entry.radius)==0.75 && stf(loc.locators.rld.entry.vz.z)==1.0) entry = 1;
+            Trace("entry="+entry);
+        }
+        void Unload() { DeleteClass(&loc); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |message| {
+        log.borrow_mut().push(message.to_owned());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    assert_eq!(
+        *trace.borrow(),
+        [
+            "locators=1",
+            "model=1",
+            "owner=1:1",
+            "place=1",
+            "patch=1",
+            "center=1",
+            "badpatch=0",
+            "entry=1"
+        ]
+    );
+    assert_eq!(models.live_ids()?.len(), 2);
+    let draws = models.draws()?;
+    assert_eq!(draws.len(), 1);
+    assert_eq!(&draws[0].matrix[12..15], &[1.25, 4.0, -3.5]);
+    engine.emit_event("unload", &mut Message::new("", vec![])?)?;
+    engine.frame(0)?;
+    assert!(models.live_ids()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn static_model_loading_rejects_preview_texture_fallbacks_and_checked_message_failures_preserve_assets()
 -> Result<()> {
     let files = fixture()?;

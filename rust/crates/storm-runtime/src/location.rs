@@ -1,0 +1,366 @@
+//! Location-owned MODELR instances, GM locators and character navigation data.
+use crate::{GameDirectory, NativeHost, model::Models};
+use anyhow::{Context, Result, bail};
+use storm_core::{
+    AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityMessage,
+    LayerType, Message, ScriptScalar,
+};
+use storm_formats::{
+    geometry::{Geometry, Label},
+    location_patch::LocationPatch,
+};
+
+const ADD_MODEL: i32 = 30100;
+const GET_MODEL: i32 = 30101;
+const SET_MODEL_LOCATOR: i32 = 30110;
+const CHARACTER_PATCH: i32 = 30120;
+const GROUP_RADIUS: i32 = 30125;
+const LOCATOR_RADIUS: i32 = 30126;
+const LOCATOR_EXISTS: i32 = 30127;
+const UPDATE_LOCATORS: i32 = 30130;
+const MODELS_PATH: i32 = 30140;
+const TEXTURES_PATH: i32 = 30141;
+const LIGHT_PATH: i32 = 30142;
+const SHADOW_PATH: i32 = 30143;
+const EXTENDED: i32 = 30155;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()> {
+    let models = host.models.clone();
+    host.entities.register_class("location", move || {
+        Ok(Box::new(Location {
+            game: game.clone(),
+            models: models.clone(),
+            children: Vec::new(),
+            last: None,
+            groups: Vec::new(),
+            model_path: String::new(),
+            texture_path: String::new(),
+            patch: None,
+        }))
+    })?;
+    Ok(())
+}
+
+struct Location {
+    game: GameDirectory,
+    models: Option<Models>,
+    children: Vec<EntityId>,
+    last: Option<EntityId>,
+    groups: Vec<Group>,
+    model_path: String,
+    texture_path: String,
+    patch: Option<LocationPatch>,
+}
+
+struct Group {
+    name: String,
+    radius: f32,
+    locators: Vec<Locator>,
+}
+
+struct Locator {
+    name: String,
+    matrix: [f32; 16],
+    radius: Option<f32>,
+}
+
+impl Location {
+    fn assets(&self) -> Result<&Models> {
+        self.models
+            .as_ref()
+            .context("location requires the MODELR service")
+    }
+
+    fn load_model(
+        &self,
+        context: &mut EntityMessage<'_>,
+        name: &str,
+        level: u32,
+    ) -> Result<(EntityId, Vec<Label>)> {
+        let path = format!("{}{name}", self.model_path);
+        let bytes = self
+            .game
+            .read(&format!("RESOURCE/models/{path}.gm"), MAX_BYTES)?;
+        let geometry = Geometry::read(&bytes)?;
+        let models = self.assets()?;
+        let id = context.manager.create("MODELR", context.store, None)?;
+        let load = (|| -> Result<()> {
+            // Locator GM files are valid static models without drawable vertices.
+            if geometry
+                .objects
+                .iter()
+                .any(|object| object.flags & 1 != 0 && object.triangle_count != 0)
+                || geometry
+                    .labels
+                    .iter()
+                    .any(|label| label.group == "geometry")
+            {
+                models.load_into(id, &path, &self.texture_path)?;
+            }
+            context.manager.add_to_layer(1, id, level)?;
+            for (layer, priority) in [(26, 10), (18, 10), (27, 100), (28, 100)] {
+                context.manager.add_to_layer(layer, id, priority)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = load {
+            context.manager.erase(id);
+            return Err(error);
+        }
+        Ok((id, geometry.labels))
+    }
+
+    fn add_labels(&mut self, labels: Vec<Label>) {
+        for label in labels {
+            if label.group.is_empty() || label.name.is_empty() {
+                continue;
+            }
+            let group = if let Some(index) = self
+                .groups
+                .iter()
+                .position(|g| g.name.eq_ignore_ascii_case(&label.group))
+            {
+                &mut self.groups[index]
+            } else {
+                self.groups.push(Group {
+                    name: label.group,
+                    radius: 0.0,
+                    locators: Vec::new(),
+                });
+                self.groups.last_mut().expect("group added")
+            };
+            if let Some(locator) = group
+                .locators
+                .iter_mut()
+                .find(|l| l.name.eq_ignore_ascii_case(&label.name))
+            {
+                locator.matrix = label.matrix;
+            } else {
+                group.locators.push(Locator {
+                    name: label.name,
+                    matrix: label.matrix,
+                    radius: None,
+                });
+            }
+        }
+    }
+
+    fn write_locators(&self, store: &mut AttributeStore, root: AttributeId) -> Result<()> {
+        if let Some(previous) = store.child(root, "locators") {
+            store.delete_class(root, previous)?;
+        }
+        let root = store.create_path(root, "locators")?;
+        for group in &self.groups {
+            let group_node = literal_child(store, root, &group.name)?;
+            for locator in &group.locators {
+                let node = literal_child(store, group_node, &locator.name)?;
+                store.set_float(node, Some("radius"), locator.radius.unwrap_or(group.radius))?;
+                let matrix = locator.matrix;
+                write_vector(store, node, &matrix[12..15])?;
+                for (axis, offset) in [("vz", 8), ("vy", 4), ("vx", 0)] {
+                    let child = literal_child(store, node, axis)?;
+                    write_vector(store, child, &matrix[offset..offset + 3])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn locators_mut(&mut self, name: &str) -> Option<&mut Group> {
+        self.groups
+            .iter_mut()
+            .find(|g| g.name.eq_ignore_ascii_case(name))
+    }
+}
+
+impl Entity for Location {
+    fn init(&mut self, context: &mut EntityInit<'_>) -> Result<bool> {
+        context.manager.set_layer_type(0, LayerType::Execute)?;
+        context.manager.set_layer_type(1, LayerType::Realize)?;
+        context.manager.add_to_layer(0, context.id, 10)?;
+        context.manager.add_to_layer(1, context.id, 100000)?;
+        Ok(true)
+    }
+
+    fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
+        for id in self.children.drain(..) {
+            context.manager.erase(id);
+        }
+        Ok(())
+    }
+
+    fn process_message_with_context(
+        &mut self,
+        message: &mut Message,
+        context: &mut EntityMessage<'_>,
+    ) -> Result<u64> {
+        let success = match message.long()? {
+            MODELS_PATH => {
+                self.model_path = prefix(message.string()?);
+                true
+            }
+            TEXTURES_PATH => {
+                self.texture_path = prefix(message.string()?);
+                true
+            }
+            LIGHT_PATH | SHADOW_PATH => {
+                // The current renderer uses GM materials and ambient light.
+                // The authored COL/lightmap passes are independent of model loading.
+                message.string()?;
+                true
+            }
+            ADD_MODEL => {
+                let name = message.string()?.to_owned();
+                let _technique = message.string()?;
+                let level = message.long()? as u32;
+                if message.param_valid() {
+                    message.long()?;
+                }
+                self.last = None;
+                match self.load_model(context, &name, level) {
+                    Ok((id, labels)) => {
+                        self.children.push(id);
+                        self.last = Some(id);
+                        self.add_labels(labels);
+                        true
+                    }
+                    Err(error) => {
+                        eprintln!("Location model {name}: {error:#}");
+                        false
+                    }
+                }
+            }
+            GET_MODEL => {
+                let Some(id) = self.last.filter(|&id| context.manager.is_valid(id)) else {
+                    return Ok(0);
+                };
+                message.script_variable()?.set_entity(id, context.store)?;
+                true
+            }
+            SET_MODEL_LOCATOR => {
+                let group = message.string()?.to_owned();
+                let name = message.string()?;
+                let Some(matrix) = self
+                    .locators_mut(&group)
+                    .and_then(|g| {
+                        g.locators
+                            .iter()
+                            .find(|l| l.name.eq_ignore_ascii_case(name))
+                    })
+                    .map(|l| l.matrix)
+                else {
+                    return Ok(0);
+                };
+                let Some(id) = self.last.filter(|&id| context.manager.is_valid(id)) else {
+                    return Ok(0);
+                };
+                self.assets()?.set_matrix(id, matrix)?;
+                true
+            }
+            CHARACTER_PATCH => {
+                let name = message.string()?;
+                let path = format!("RESOURCE/models/{}{name}.ptc", self.model_path);
+                let loaded = self
+                    .game
+                    .read(&path, MAX_BYTES)
+                    .and_then(|bytes| Ok(LocationPatch::read(&bytes)?));
+                match loaded {
+                    Ok(patch) => {
+                        self.patch = Some(patch);
+                        true
+                    }
+                    Err(error) => {
+                        eprintln!("Location patch {name}: {error:#}");
+                        false
+                    }
+                }
+            }
+            GROUP_RADIUS => {
+                let Some(group) = self.locators_mut(message.string()?) else {
+                    return Ok(0);
+                };
+                group.radius = message.float()?;
+                true
+            }
+            LOCATOR_RADIUS => {
+                let Some(group) = self.locators_mut(message.string()?) else {
+                    return Ok(0);
+                };
+                let name = message.string()?;
+                let Some(locator) = group
+                    .locators
+                    .iter_mut()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                else {
+                    return Ok(0);
+                };
+                let radius = message.float()?;
+                locator.radius = (radius >= 0.0).then_some(radius);
+                true
+            }
+            LOCATOR_EXISTS => {
+                let name = message.string()?;
+                self.groups
+                    .iter()
+                    .any(|g| g.locators.iter().any(|l| l.name.eq_ignore_ascii_case(name)))
+            }
+            UPDATE_LOCATORS => {
+                if let Some(root) = context.attributes {
+                    self.write_locators(context.store, root)?;
+                }
+                true
+            }
+            EXTENDED => {
+                match message.string()?.to_ascii_lowercase().as_str() {
+                    // There are no dynamic lights owned by this static scene slice.
+                    "delalllights" => false,
+                    "getpatchmiddlepos" => {
+                        let outputs = [
+                            message.script_variable()?,
+                            message.script_variable()?,
+                            message.script_variable()?,
+                        ];
+                        let center = self
+                            .patch
+                            .as_ref()
+                            .map_or([0.0; 3], LocationPatch::vertex_center);
+                        for (output, value) in outputs.into_iter().zip(center) {
+                            output.set(ScriptScalar::Float(value))?;
+                        }
+                        true
+                    }
+                    name => bail!("unsupported location command {name}"),
+                }
+            }
+            code => bail!("unsupported location message {code}"),
+        };
+        Ok(u64::from(success))
+    }
+}
+
+fn prefix(value: &str) -> String {
+    if value.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", value.trim_end_matches(['/', '\\']))
+    }
+}
+
+fn literal_child(
+    store: &mut AttributeStore,
+    parent: AttributeId,
+    name: &str,
+) -> Result<AttributeId> {
+    let index = store.set_attribute(parent, name, None)?;
+    store
+        .child_at(parent, index)
+        .context("missing new locator attribute")
+}
+
+fn write_vector(store: &mut AttributeStore, node: AttributeId, vector: &[f32]) -> Result<()> {
+    for (axis, value) in ["x", "y", "z"].into_iter().zip(vector) {
+        store.set_float(node, Some(axis), *value)?;
+    }
+    Ok(())
+}
