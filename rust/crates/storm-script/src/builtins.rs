@@ -1,38 +1,31 @@
 use crate::{Type, Value};
 use anyhow::{Result, ensure};
 
-pub(crate) fn signature(name: &str) -> Option<(usize, Type)> {
+pub(crate) fn implemented_arity(name: &str) -> Option<usize> {
     Some(match name {
-        "getengineversion" => (0, Type::Int),
-        "strlen" => (1, Type::Int),
-        "getsymbol" => (2, Type::String),
-        "strcut" => (3, Type::String),
-        "findsubstr" => (3, Type::Int),
-        "argb" => (4, Type::Int),
-        "and" | "or" | "shl" | "shr" => (2, Type::Int),
-        "sin" | "cos" | "acos" | "sqrt" => (1, Type::Float),
-        "pow" => (2, Type::Float),
-        "sti" | "makeint" => (1, Type::Int),
-        "stf" | "makefloat" => (1, Type::Float),
-        "getarraysize" => (1, Type::Int),
-        "setarraysize" => (2, Type::Void),
-        "checkattribute" => (2, Type::Int),
-        "deleteattribute" | "copyattributes" => (2, Type::Void),
-        "getattributesnum" => (1, Type::Int),
-        "getattributen" => (2, Type::AReference),
-        "getattributename" | "getattributevalue" => (1, Type::String),
-        _ => return crate::entity_api::signature(name).or_else(|| crate::events::signature(name)),
+        "getengineversion" => 0,
+        "strlen" | "abs" | "sin" | "cos" | "acos" | "sqrt" | "sti" | "makeint" | "stf"
+        | "makefloat" | "getarraysize" | "getattributesnum" | "getattributename"
+        | "getattributevalue" => 1,
+        "getsymbol" | "and" | "or" | "shl" | "shr" | "pow" | "setarraysize" | "checkattribute"
+        | "deleteattribute" | "copyattributes" | "getattributen" => 2,
+        "strcut" | "findsubstr" => 3,
+        "argb" => 4,
+        _ => {
+            return crate::entity_api::signature(name)
+                .or_else(|| crate::events::signature(name))
+                .map(|(count, _)| count);
+        }
     })
 }
 
 pub(crate) fn arity(name: &str) -> Option<usize> {
-    signature(name)
-        .map(|(count, _)| count)
+    implemented_arity(name)
         .or_else(|| crate::retained_builtins::signature(name).map(|(count, _)| count))
 }
 
 pub(crate) fn call(name: &str, arguments: &[Value]) -> Result<Value> {
-    let (count, _) = signature(name).expect("builtin");
+    let count = implemented_arity(name).expect("builtin");
     ensure!(arguments.len() == count, "builtin argument count");
     if name == "getengineversion" {
         // ENGINE_SCRIPT_VERSION in the retained core_impl.h.
@@ -72,6 +65,13 @@ pub(crate) fn call(name: &str, arguments: &[Value]) -> Result<Value> {
         return Ok(Value::Int(0));
     }
     let value = value?;
+    if name == "abs" {
+        return match value {
+            Value::Int(value) => Ok(Value::Int(value.wrapping_abs())),
+            Value::Float(value) => Ok(Value::Float(value.abs())),
+            _ => anyhow::bail!("invalid abs argument"),
+        };
+    }
     if matches!(name, "and" | "or" | "shl" | "shr") {
         // The original initializes the first DATA::Get output to zero.
         let first = if let Value::Int(value) = value {

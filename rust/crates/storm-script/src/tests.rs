@@ -77,6 +77,15 @@ fn strcut_keeps_inclusive_byte_offsets_and_empty_invalid_ranges() -> Result<()> 
 }
 
 #[test]
+fn abs_preserves_the_integer_and_float_result_types() -> Result<()> {
+    assert_eq!(eval("int", "abs(-13) / 5")?, Value::Int(2));
+    assert_eq!(eval("float", "abs(-1.25)")?, Value::Float(1.25));
+    assert_eq!(eval("int", "abs(-2147483647 - 1)")?, Value::Int(i32::MIN));
+    assert!(eval("int", r#"abs("13")"#).is_err());
+    Ok(())
+}
+
+#[test]
 fn startup_math_and_color_builtins_use_original_numeric_types() -> Result<()> {
     let program = Program::compile(
         "float Wave(int n){return sin(n);} float Wind(float n){return cos(n);} int IntegerRoot(){return sqrt(12);} float Root(float n){return sqrt(n);}

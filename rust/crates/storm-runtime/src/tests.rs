@@ -2772,6 +2772,67 @@ fn configured_rigging_formats_attributes_and_uses_original_sail_power() -> Resul
 }
 
 #[test]
+fn interface_folder_functions_handle_legacy_profile_paths() -> Result<()> {
+    let temp = Temporary::new()?;
+    std::fs::create_dir(temp.0.join("sAvE"))?;
+    std::fs::write(temp.0.join("sAvE/blocked"), b"keep")?;
+    std::fs::write(temp.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        temp.0.join("main.c"),
+        r#"#libriary "script_interface_functions"
+        native bool XI_CheckFolder(string name);
+        native bool XI_CreateFolder(string name);
+        void Main() {
+            Trace("fresh=" + XI_CheckFolder("SAVE\Капитан"));
+            Trace("create=" + XI_CreateFolder("SAVE\Капитан"));
+            Trace("existing=" + XI_CheckFolder("save/капитан/"));
+            Trace("retry=" + XI_CreateFolder("save\капитан"));
+            Trace("nested=" + XI_CreateFolder("profiles\Новый"));
+            Trace("file=" + XI_CheckFolder("SAVE\blocked"));
+            Trace("file-parent=" + XI_CreateFolder("SAVE\blocked\child"));
+            Trace("traversal=" + XI_CreateFolder("NEW\.. \INVALID"));
+            Trace("absolute=" + XI_CheckFolder("C:\SAVE\Капитан"));
+        }"#,
+    )?;
+    let game = GameDirectory::open(&temp.0)?;
+    let trace = Trace::default();
+    let mut engine = Startup::load(&game)?.engine(&game, ScriptEncoding::Utf8, host(&trace)?)?;
+    engine.frame(0)?;
+    assert_eq!(
+        trace.take(),
+        [
+            "script:fresh=0",
+            "script:create=1",
+            "script:existing=1",
+            "script:retry=1",
+            "script:nested=1",
+            "script:file=0",
+            "script:file-parent=0",
+            "script:traversal=0",
+            "script:absolute=0",
+        ],
+    );
+    assert!(temp.0.join("sAvE/Капитан").is_dir());
+    assert!(temp.0.join("profiles/Новый").is_dir());
+    assert_eq!(std::fs::read_dir(temp.0.join("sAvE"))?.count(), 2);
+    assert_eq!(std::fs::read(temp.0.join("sAvE/blocked"))?, b"keep");
+    assert!(!temp.0.join("NEW").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_folder_creation_does_not_follow_links_outside_the_game() -> Result<()> {
+    let game = Temporary::new()?;
+    let other = Temporary::new()?;
+    std::os::unix::fs::symlink(&other.0, game.0.join("save"))?;
+    let directory = GameDirectory::open(&game.0)?;
+    assert!(directory.folder("Save\\Captain", true).is_err());
+    assert!(!other.0.join("Captain").exists());
+    Ok(())
+}
+
+#[test]
 fn configured_interface_reads_original_common_strings_and_localized_text() -> Result<()> {
     let temp = Temporary::new()?;
     let texts = temp.0.join("resource/ini/texts");

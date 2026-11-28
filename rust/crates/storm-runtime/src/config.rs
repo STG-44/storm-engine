@@ -3,9 +3,9 @@ use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 
 const GAME_MAIN_INSTRUCTIONS: u64 = 1_000_000;
-// The original game builds its complete roster and item tables in Main_Start
-// after the logos, before control passes to ordinary frame callbacks.
-pub(crate) const GAME_MAIN_START_INSTRUCTIONS: u64 = 32_000_000;
+// The original game initializes its rosters and location tables in the
+// startup and new-game loading callbacks.
+pub(crate) const GAME_LOADING_INSTRUCTIONS: u64 = 32_000_000;
 
 pub struct Startup {
     pub program_directory: String,

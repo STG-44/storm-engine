@@ -439,7 +439,7 @@ impl Program {
         if events::signature(name).is_some() {
             return self.event_builtin(name, arguments, execution, depth);
         }
-        if builtins::signature(name).is_some() {
+        if builtins::implemented_arity(name).is_some() {
             return builtins::call(name, arguments);
         }
         if let Some((arity, returns)) = retained_builtins::signature(name) {

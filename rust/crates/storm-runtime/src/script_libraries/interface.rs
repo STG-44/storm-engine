@@ -356,7 +356,7 @@ pub(crate) fn functions(
     service: &LanguageService,
     correction: Rc<Cell<Option<ColorCorrection>>>,
     interfaces: crate::interface::Interfaces,
-) -> Result<[(&'static str, NativeFunction); 10]> {
+) -> Result<[(&'static str, NativeFunction); 12]> {
     service.get()?;
     let current = service.clone();
     let setter = service.clone();
@@ -365,6 +365,19 @@ pub(crate) fn functions(
     let closer = service.clone();
     let translation = service.clone();
     let game = service.0.game.clone();
+    let folder = |create| {
+        let game = game.clone();
+        NativeFunction::new(move |args| {
+            let [name] = args else {
+                bail!("folder operation expects a path");
+            };
+            let name = name.resolved()?;
+            let success = game.folder(name.text()?, create).unwrap_or(false);
+            Ok(Value::Int(i32::from(success)))
+        })
+    };
+    let check_folder = folder(false);
+    let create_folder = folder(true);
     let toggle = |visibility: bool| {
         let interfaces = interfaces.clone();
         NativeFunction::with_world(move |args, _, entities| {
@@ -387,6 +400,8 @@ pub(crate) fn functions(
     let show = toggle(true);
     let disable = toggle(false);
     Ok([
+        ("xi_checkfolder", check_folder),
+        ("xi_createfolder", create_folder),
         ("xi_windowshow", show),
         ("xi_windowdisable", disable),
         (

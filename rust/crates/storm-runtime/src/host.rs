@@ -555,8 +555,10 @@ impl Host for NativeHost {
             .collect()
     }
     fn event_handler_instructions(&self, event: &str, function: &str) -> Option<u64> {
-        (self.script_source.is_some() && event == "frame" && function == "main_start")
-            .then_some(crate::config::GAME_MAIN_START_INSTRUCTIONS)
+        (self.script_source.is_some()
+            && event == "frame"
+            && matches!(function, "main_start" | "newgame_continue"))
+        .then_some(crate::config::GAME_LOADING_INSTRUCTIONS)
     }
     fn attribute_changed(
         &mut self,

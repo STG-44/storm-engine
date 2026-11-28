@@ -480,8 +480,21 @@ original character selection screen. A separate Metal capture runs
 and shows its localized prompt and buttons over the dimmed screen.
 The original OK event calls `GetSymbol` during name validation. The
 interpreter reads a UTF-8 character by its zero-based index, including
-through a string reference. Profile folder checks and creation through
-the original interface library remain pending.
+through a string reference. The original `XI_CheckFolder` and
+`XI_CreateFolder` calls detect and create profile directories within the
+game directory, accepting legacy path separators and UTF-8 profile names.
+The original OK handler opened the existing-profile prompt in a
+disposable game directory. No dismissed the prompt and preserved the
+folder. With a fresh profile, OK created `SAVE/Player`, dismissed
+character selection, and displayed the original loading artwork on Metal.
+The one-shot `NewGame_continue` handler uses the same bounded budget as
+`Main_Start`, since both initialize the original location tables.
+The original colony crew initialization uses `abs`, which preserves the
+operand's integer or floating-point type.
+The replay initializes 1,001 location definitions, completes the new-game
+setup, and reaches `Sharlie_Start` for the first location, `My_Campus`.
+It stops when `LoadMainCharacterInFirstLocationGroup` requests the
+unported `CharacterAnimationKipper` class.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

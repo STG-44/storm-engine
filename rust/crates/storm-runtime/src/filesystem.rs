@@ -1,7 +1,7 @@
 //! Explicit, case-insensitive access to one installed game directory.
 use anyhow::{Context, Result, ensure};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -47,35 +47,65 @@ impl GameDirectory {
             if part == "." {
                 continue;
             }
-            let mut found = None;
-            for (count, entry) in std::fs::read_dir(&current)
-                .with_context(|| format!("read game path {name}"))?
-                .enumerate()
-            {
-                ensure!(count < 65536, "game directory entry budget: {name}");
-                let entry = entry?;
-                if entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(part))
-                {
-                    ensure!(found.is_none(), "ambiguous game path: {name}");
-                    found = Some(entry.path());
-                }
-            }
-            let Some(found) = found else {
+            let Some(found) = find_child(&current, part, name)? else {
                 return Ok(None);
             };
-            current = found
-                .canonicalize()
-                .with_context(|| format!("resolve game path {name}"))?;
-            ensure!(
-                current.starts_with(&self.root),
-                "game path escapes root: {name}"
-            );
+            current = self.within_root(&found, name)?;
         }
         Ok(Some(current))
     }
+
+    pub(crate) fn folder(&self, name: &str, create: bool) -> Result<bool> {
+        let normalized = name.replace('\\', "/");
+        let relative = normalized.trim_end_matches('/');
+        ensure!(
+            !relative.is_empty()
+                && name.len() <= 1024
+                && !relative.chars().any(char::is_control)
+                && relative.split('/').all(|part| {
+                    !part.is_empty()
+                        && !part.contains([':', '*', '?', '"', '<', '>', '|'])
+                        && !part.ends_with(['.', ' '])
+                }),
+            "invalid game folder path: {name:?}"
+        );
+
+        let mut current = self.root.clone();
+        for part in relative.split('/') {
+            let path = match find_child(&current, part, name)? {
+                Some(path) => path,
+                None if create => {
+                    let path = current.join(part);
+                    match fs::create_dir(&path) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(error) => {
+                            return Err(error).with_context(|| format!("create folder {name}"));
+                        }
+                    }
+                    path
+                }
+                None => return Ok(false),
+            };
+            current = self.within_root(&path, name)?;
+            if !current.is_dir() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn within_root(&self, path: &Path, name: &str) -> Result<PathBuf> {
+        let resolved = path
+            .canonicalize()
+            .with_context(|| format!("resolve game path {name}"))?;
+        ensure!(
+            resolved.starts_with(&self.root),
+            "game path escapes root: {name}"
+        );
+        Ok(resolved)
+    }
+
     pub fn directory(&self, name: &str) -> Result<Self> {
         let path = self.resolve(name)?;
         ensure!(path.is_dir(), "game path is not a directory: {name}");
@@ -114,6 +144,36 @@ impl GameDirectory {
         ensure!(bytes.len() <= limit, "game file byte budget: {name}");
         Ok(bytes)
     }
+}
+
+fn find_child(folder: &Path, part: &str, name: &str) -> Result<Option<PathBuf>> {
+    let folded = (!part.is_ascii()).then(|| part.to_lowercase());
+    let mut found = None;
+    for (count, entry) in fs::read_dir(folder)
+        .with_context(|| format!("read game path {name}"))?
+        .enumerate()
+    {
+        ensure!(count < 65536, "game directory entry budget: {name}");
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|file| {
+            file.eq_ignore_ascii_case(part)
+                || folded
+                    .as_ref()
+                    .is_some_and(|part| file.to_lowercase() == *part)
+        }) {
+            ensure!(found.is_none(), "ambiguous game path: {name}");
+            found = Some(entry.path());
+        }
+    }
+    if folded.is_some() && found.is_none() {
+        // Let the host filesystem match equivalent Unicode spellings when it
+        // normalizes filenames on lookup.
+        let candidate = folder.join(part);
+        if candidate.symlink_metadata().is_ok() {
+            found = Some(candidate);
+        }
+    }
+    Ok(found)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
