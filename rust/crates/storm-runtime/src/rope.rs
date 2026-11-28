@@ -293,6 +293,7 @@ impl Entity for Actor {
                         models.queue_draw(crate::model::Draw {
                             asset: group.asset.clone(),
                             rig: Some(Arc::new(group.frame()?)),
+                            instances: None,
                             part: DrawPart::Ropes,
                             ..draw
                         })?;

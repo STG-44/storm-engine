@@ -41,6 +41,8 @@ pub struct Draw {
     pub asset: Rc<ModelAsset>,
     /// Original CMatrix bytes; renderer coordinate conversion is separate.
     pub matrix: [f32; 16],
+    /// Per-instance world transforms in the same native coordinate space.
+    pub instances: Option<Rc<[[f32; 16]]>>,
     pub ambient_light: Option<[u8; 3]>,
     pub rig: Option<Arc<NativeRigFrame>>,
     pub part: DrawPart,
@@ -141,6 +143,7 @@ impl Models {
             revision: state.revision,
             asset: asset.clone(),
             matrix: state.matrix,
+            instances: None,
             ambient_light: self.0.ambient_light.get(),
             rig: None,
             part: DrawPart::Body,

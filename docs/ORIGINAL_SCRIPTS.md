@@ -510,8 +510,17 @@ in the local game resource set, covering both versions 1.00 and 1.01.
 An offscreen Metal capture uses the original loaded models with a fixed
 diagnostic camera. The original window rendering technique, baked static
 lighting and character movement on the walk mesh remain pending.
-The original replay reaches `CreateAnimals` after publishing the locators
-and stops at the unported native `Animals` class before character login.
+The native `Animals` entity reads the seagull and fish-school settings
+from `animals.ini`. It plays the original seagull circling and frighten
+behavior, using `Animals.midY` from the location patch center. Stock
+fish schools steer around each other and follow the height of the live
+sea surface. Both use the original GM models. The renderer uploads one
+mesh per species and draws its placements as instances. Fish schools
+require a live SEA entity. Butterfly flight and terrain traces remain
+pending.
+With the original game resources, the new-game replay passes
+`CreateAnimals` and starts character login. It stops when
+`LAi_group_Init` creates the unported native `CharactersGroups` entity.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

@@ -401,6 +401,7 @@ impl Entity for Actor {
                 matrix,
                 ambient_light: None,
                 rig: None,
+                instances: None,
                 part,
             })
         };

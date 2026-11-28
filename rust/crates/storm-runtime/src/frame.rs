@@ -144,6 +144,9 @@ impl Engine {
         Ok(())
     }
     fn execute_entities(&mut self, delta_ms: u32) -> Result<()> {
+        if let Some(animals) = &self.host.animals {
+            animals.update_view(&self.host);
+        }
         for id in self.host.entities.layer_ids(LayerType::Execute) {
             if let Some(ships) = self.host.ships.clone()
                 && self.host.entities.is_valid(id)
@@ -324,6 +327,9 @@ impl Engine {
         delta_ms: u32,
         screenshot: &mut ScreenshotSource<'_>,
     ) -> Result<()> {
+        if let Some(animals) = &self.host.animals {
+            animals.update_view(&self.host);
+        }
         let astronomy = self.host.entities.first_id("Astronomy");
         let mut astronomy_realized = false;
         for id in self.host.entities.layer_ids(LayerType::Realize) {

@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+#[ignore = "requires a native GPU or software Vulkan"]
+fn static_instances_render_each_placement_and_can_be_hidden() -> Result<()> {
+    let mut asset = ModelAsset::sail_demo()?;
+    asset.meshes = vec![assets::Mesh {
+        ship_node: None,
+        dynamic: None,
+        vertices: [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]]
+            .map(|position| ModelVertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5; 2],
+                color: [1.0; 4],
+            })
+            .into(),
+        indices: vec![0, 1, 2],
+        texture: 0,
+        sail: None,
+        rigging: None,
+    }];
+    let instance = crate::create_instance(wgpu::Backends::PRIMARY)?;
+    let gpu = pollster::block_on(Gpu::request(&instance, None))?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let camera = OrbitCamera::from_native_locator(
+        Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)).to_cols_array(),
+        1.3,
+        [0.1, 50.0],
+    )?;
+    let identity = Mat4::IDENTITY.to_cols_array();
+    let translated = Mat4::from_translation(Vec3::new(1.7, 0.0, 0.0)).to_cols_array();
+    let mut single = ModelScene::new(&gpu, format, &asset)?;
+    let mut batch = ModelScene::instanced(&gpu, format, &asset)?;
+    single.set_native_model_matrix(Some(identity))?;
+    batch.set_native_model_matrix(Some(identity))?;
+    let capture = |scene: &mut ModelScene| {
+        crate::render_offscreen_with(&gpu, 192, 108, 0.0, |encoder, target| {
+            scene.draw(
+                &gpu,
+                encoder,
+                target,
+                192,
+                108,
+                0.0,
+                &camera,
+                SailWind::default(),
+            )
+        })
+        .map(|frame| frame.rgba)
+    };
+    let empty = capture(&mut batch)?;
+    let original = capture(&mut single)?;
+    assert_ne!(empty, original);
+    batch.set_native_instances(&gpu, &[identity])?;
+    assert_eq!(capture(&mut batch)?, original);
+    batch.set_native_instances(&gpu, &[identity, translated])?;
+    let two = capture(&mut batch)?;
+    let changed = |pixels: &[u8]| {
+        pixels
+            .chunks_exact(4)
+            .zip(empty.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    assert!(changed(&two) > changed(&original) * 3 / 2);
+    batch.set_native_instances(&gpu, &[])?;
+    assert_eq!(capture(&mut batch)?, empty);
+    Ok(())
+}
+
+#[test]
 fn native_model_roots_preserve_full_affine_coordinates_through_the_render_z_reflection() {
     let native = [
         2.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0, 5.0, 6.0, 1.0,

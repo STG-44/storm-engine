@@ -118,6 +118,119 @@ fn fixture() -> Result<Files> {
     Ok(files)
 }
 
+fn write_wave_frames(root: &std::path::Path) -> Result<()> {
+    use storm_sim::sea::{CELLS, FRAMES};
+
+    let waves = root.join("RESOURCE/Sea");
+    std::fs::create_dir_all(&waves)?;
+    let mut tga = vec![0; 18 + CELLS * 4];
+    tga[2] = 2;
+    tga[12] = 128;
+    tga[14] = 128;
+    tga[16] = 32;
+    for pixel in tga[18..].chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[160, 175, 250, 255]);
+    }
+    for index in 0..FRAMES {
+        std::fs::write(waves.join(format!("sea{index:04}.tga")), &tga)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn original_animals_messages_publish_batched_gulls_and_wave_relative_fish() -> Result<()> {
+    let files = fixture()?;
+    let resource = files.0.join("RESOURCE");
+    for name in ["seagull", "fish01"] {
+        std::fs::copy(
+            resource.join("MODELS/root_yard.gm"),
+            resource.join(format!("MODELS/{name}.gm")),
+        )?;
+    }
+    std::fs::create_dir_all(resource.join("INI"))?;
+    std::fs::write(
+        resource.join("INI/animals.ini"),
+        "[seagulls]\nadd count=25\ndistance=0\nheight=0\n[fish schools]\ncount=30\ndistance=5\n",
+    )?;
+    write_wave_frames(&files.0)?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object sea, animals;
+        #event_handler("hide","Hide");
+        #event_handler("show","Show");
+        #event_handler("delete","Delete");
+        void Main() {
+            CreateEntity(&sea,"sea");
+            LayerAddObject(1,&sea,10);
+            CreateEntity(&animals,"Animals");
+            animals.midY = 7.0;
+            SendMessage(animals,"l",77109);
+            SendMessage(animals,"lff",77110,10.0,30.0);
+            SendMessage(animals,"l",77106);
+            SendMessage(animals,"lfff",77103,10.0,20.0,30.0);
+        }
+        void Hide() {
+            SendMessage(animals,"l",77101);
+            SendMessage(animals,"l",77107);
+        }
+        void Show() {
+            SendMessage(animals,"l",77100);
+        }
+        void Delete() { DeleteClass(&animals); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::with_random_seed(31)?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(16)?;
+    let first = models.draws()?;
+    assert_eq!(first.len(), 2);
+    assert_eq!(models.live_ids()?.len(), 2);
+    let birds = first[0]
+        .instances
+        .as_deref()
+        .context("missing gull batch")?;
+    assert_eq!(birds.len(), 25);
+    assert!(birds.iter().all(|matrix| matrix[13] == 47.0));
+    let fish = first[1]
+        .instances
+        .as_deref()
+        .context("missing fish batch")?;
+    assert_eq!(fish.len(), 30);
+    let surface = engine.host.sea_draw().context("missing published sea")?;
+    for matrix in fish {
+        assert_eq!(
+            matrix[13],
+            surface.sample(matrix[12], matrix[14])?.height - 0.05
+        );
+    }
+    engine.frame(80)?;
+    let moved = models.draws()?;
+    for (before, after) in first.iter().zip(&moved) {
+        assert!(Rc::ptr_eq(&before.asset, &after.asset));
+        assert_ne!(before.instances, after.instances);
+    }
+    engine.emit_event("hide", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert!(models.draws()?.is_empty());
+    engine.emit_event("show", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    let restarted = models.draws()?;
+    assert_eq!(restarted.len(), 1);
+    assert!(Rc::ptr_eq(&first[0].asset, &restarted[0].asset));
+    assert_eq!(restarted[0].instances.as_ref().unwrap().len(), 25);
+    engine.emit_event("delete", &mut Message::new("", vec![])?)?;
+    engine.frame(0)?;
+    assert!(models.draws()?.is_empty());
+    assert!(models.live_ids()?.is_empty());
+    Ok(())
+}
+
 #[test]
 fn configured_sails_and_ropes_follow_cloth_and_have_independent_lifetimes() -> Result<()> {
     let files = fixture()?;
@@ -1252,7 +1365,6 @@ fn configured_back_scene_places_models_and_dispatches_the_selected_command() -> 
 fn configured_ship_mounts_after_nested_script_callbacks_and_executes_on_sea() -> Result<()> {
     use crate::{ScriptEncoding, Startup};
     use storm_core::LayerType;
-    use storm_sim::sea::{CELLS, FRAMES};
 
     let files = fixture()?;
     let models_dir = files.0.join("RESOURCE/MODELS/Ships/TestBoat");
@@ -1261,19 +1373,7 @@ fn configured_ship_mounts_after_nested_script_callbacks_and_executes_on_sea() ->
         files.0.join("RESOURCE/MODELS/root_yard.gm"),
         models_dir.join("TestBoat.gm"),
     )?;
-    let waves = files.0.join("RESOURCE/Sea");
-    std::fs::create_dir_all(&waves)?;
-    let mut tga = vec![0; 18 + CELLS * 4];
-    tga[2] = 2;
-    tga[12] = 128;
-    tga[14] = 128;
-    tga[16] = 32;
-    for pixel in tga[18..].chunks_exact_mut(4) {
-        pixel.copy_from_slice(&[160, 175, 250, 255]);
-    }
-    for index in 0..FRAMES {
-        std::fs::write(waves.join(format!("sea{index:04}.tga")), &tga)?;
-    }
+    write_wave_frames(&files.0)?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
     std::fs::write(
         files.0.join("main.c"),

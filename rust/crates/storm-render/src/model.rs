@@ -49,7 +49,7 @@ mod presentation_tests;
 #[cfg(test)]
 mod tests;
 use crate::Gpu;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 pub use assets::{LoadOptions, Mesh, ModelAsset, read_asset_bytes};
 use glam::{Mat4, Vec3};
 pub use sails::{SailOrigin, SailPatch, SailShape, SailWind};
@@ -57,6 +57,7 @@ use wgpu::util::DeviceExt;
 
 pub const MODEL_SHADER: &str = include_str!("model.wgsl");
 pub const MAX_CONFIGURED_SCENES: usize = 112;
+pub const MAX_MODEL_INSTANCES: usize = 300;
 pub const OCEAN_SHADER: &str = concat!(
     include_str!("waves.wgsl"),
     "\n",
@@ -524,6 +525,7 @@ pub struct ModelScene {
     pose_stride: u32,
     pose_bytes: Vec<u8>,
     pipeline: wgpu::RenderPipeline,
+    instances: Option<InstanceBuffer>,
     ocean: wgpu::RenderPipeline,
     camera_layout: wgpu::BindGroupLayout,
     camera_buffer: wgpu::Buffer,
@@ -545,6 +547,11 @@ pub struct ModelScene {
     depth: wgpu::TextureView,
     size: (u32, u32),
     particle_history: std::sync::Arc<storm_sim::pose_history::PoseHistory>,
+}
+
+struct InstanceBuffer {
+    buffer: wgpu::Buffer,
+    count: u32,
 }
 
 fn depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
@@ -683,11 +690,21 @@ fn model_camera_group(
 
 impl ModelScene {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
-        Self::with_material(gpu, format, asset, false)
+        Self::with_material(gpu, format, asset, false, false)
     }
 
     pub fn menu(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
-        Self::with_material(gpu, format, asset, true)
+        Self::with_material(gpu, format, asset, true, false)
+    }
+
+    pub fn instanced(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
+        ensure!(
+            asset.meshes.iter().all(|mesh| mesh.sail.is_none()
+                && mesh.rigging.is_none()
+                && mesh.dynamic.is_none()),
+            "instanced models require static geometry"
+        );
+        Self::with_material(gpu, format, asset, false, true)
     }
 
     fn with_material(
@@ -695,6 +712,7 @@ impl ModelScene {
         format: wgpu::TextureFormat,
         asset: &ModelAsset,
         menu: bool,
+        instanced: bool,
     ) -> Result<Self> {
         asset.ship_state.validate(&asset.ship)?;
         sail_damage::validate_holes(
@@ -932,18 +950,31 @@ impl ModelScene {
             bind_group_layouts: &[Some(&camera_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
+        let mut vertex_buffers = vec![Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ModelVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &MODEL_ATTRIBUTES,
+        })];
+        if instanced {
+            const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+            vertex_buffers.push(Some(wgpu::VertexBufferLayout {
+                array_stride: 64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &INSTANCE_ATTRIBUTES,
+            }));
+        }
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Original model pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vertex_main"),
+                entry_point: Some(if instanced {
+                    "instanced_vertex"
+                } else {
+                    "vertex_main"
+                }),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<ModelVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &MODEL_ATTRIBUTES,
-                })],
+                buffers: &vertex_buffers,
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: None,
@@ -1095,6 +1126,15 @@ impl ModelScene {
             pose_stride,
             pose_bytes,
             pipeline,
+            instances: instanced.then(|| InstanceBuffer {
+                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Native model instance matrices"),
+                    size: 64 * MAX_MODEL_INSTANCES as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                count: 0,
+            }),
             ocean,
             camera_layout,
             camera_buffer,
@@ -1120,6 +1160,26 @@ impl ModelScene {
     }
     pub fn set_native_pose_math(&mut self, enabled: bool) {
         self.native_pose_math = enabled;
+    }
+    pub fn set_native_instances(&mut self, gpu: &Gpu, matrices: &[[f32; 16]]) -> Result<()> {
+        let instances = self
+            .instances
+            .as_mut()
+            .context("expected instanced model scene")?;
+        ensure!(
+            matrices.len() <= MAX_MODEL_INSTANCES,
+            "native model instance budget"
+        );
+        let transforms = matrices
+            .iter()
+            .map(|&matrix| Ok(native_model_matrix(matrix)?.to_cols_array()))
+            .collect::<Result<Vec<_>>>()?;
+        if !transforms.is_empty() {
+            gpu.queue
+                .write_buffer(&instances.buffer, 0, bytemuck::cast_slice(&transforms));
+        }
+        instances.count = transforms.len() as u32;
+        Ok(())
     }
     pub fn set_ambient_light(&mut self, rgb: Option<[u8; 3]>) {
         self.ambient = rgb.map_or(0, |[r, g, b]| u32::from_be_bytes([255, r, g, b]));
@@ -1589,6 +1649,15 @@ impl ModelScene {
         Ok(())
     }
     fn encode_meshes(&self, pass: &mut wgpu::RenderPass<'_>, seconds: f32, particles: bool) {
+        let instance_count = if let Some(instances) = &self.instances {
+            if particles || instances.count == 0 {
+                return;
+            }
+            pass.set_vertex_buffer(1, instances.buffer.slice(..));
+            instances.count
+        } else {
+            1
+        };
         pass.set_pipeline(if particles {
             &self.particle_pipeline
         } else {
@@ -1644,7 +1713,7 @@ impl ModelScene {
                 } else {
                     &self.pipeline
                 });
-                pass.draw_indexed(0..mesh.count, 0, 0..1);
+                pass.draw_indexed(0..mesh.count, 0, 0..instance_count);
             }
         }
     }

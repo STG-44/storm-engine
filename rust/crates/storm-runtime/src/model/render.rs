@@ -41,6 +41,7 @@ struct Owner {
     revision: u64,
     asset: std::rc::Weak<ModelAsset>,
     part: DrawPart,
+    instanced: bool,
 }
 impl Owner {
     fn for_draw(draw: &Draw) -> Self {
@@ -49,11 +50,13 @@ impl Owner {
             revision: draw.revision,
             asset: Rc::downgrade(&draw.asset),
             part: draw.part,
+            instanced: draw.instances.is_some(),
         }
     }
     fn matches(&self, draw: &Draw) -> bool {
         self.key() == draw_key(draw)
             && self.revision == draw.revision
+            && self.instanced == draw.instances.is_some()
             && self
                 .asset
                 .upgrade()
@@ -119,12 +122,23 @@ impl ModelScenes {
                 "repeated model draw of the same part requires per-draw uniforms"
             );
             native_model_matrix(draw.matrix)?;
+            if let Some(matrices) = &draw.instances {
+                ensure!(
+                    matrices.len() <= storm_render::model::MAX_MODEL_INSTANCES,
+                    "native model instance budget"
+                );
+                for &matrix in matrices.iter() {
+                    native_model_matrix(matrix)?;
+                }
+            }
         }
         // Validate inputs and build replacement storage before moving existing
         // scenes. Device loss/OOM are outside this checked setup boundary.
         for draw in draws {
             if !self.owners.iter().any(|owner| owner.matches(draw)) {
-                let mut scene = if matches!(draw.part, DrawPart::MenuItem(..)) {
+                let mut scene = if draw.instances.is_some() {
+                    ModelScene::instanced(gpu, self.format, &draw.asset)?
+                } else if matches!(draw.part, DrawPart::MenuItem(..)) {
                     ModelScene::menu(gpu, self.format, &draw.asset)?
                 } else {
                     ModelScene::new(gpu, self.format, &draw.asset)?
@@ -150,6 +164,9 @@ impl ModelScenes {
                     .1
             };
             scene.set_native_model_matrix(Some(draw.matrix))?;
+            if let Some(matrices) = &draw.instances {
+                scene.set_native_instances(gpu, matrices)?;
+            }
             scene.set_ambient_light(draw.ambient_light);
             if let Some(rig) = &draw.rig {
                 scene.set_ship_state(storm_render::model::ShipState {
@@ -178,7 +195,7 @@ impl ModelScenes {
         self.owners = owners;
         if !self.framed && self.authored_camera.is_none() && !draws.is_empty() {
             let mut bounds: Option<([f32; 3], [f32; 3])> = None;
-            for draw in draws {
+            for draw in draws.iter().filter(|draw| draw.instances.is_none()) {
                 let matrix = native_model_matrix(draw.matrix)?;
                 let center = matrix.transform_point3(draw.asset.center).to_array();
                 let scale = matrix
@@ -199,7 +216,9 @@ impl ModelScenes {
                     (lo, hi)
                 });
             }
-            let (lo, hi) = bounds.unwrap();
+            let Some((lo, hi)) = bounds else {
+                return Ok(());
+            };
             let center = std::array::from_fn::<_, 3, _>(|i| (lo[i] + hi[i]) * 0.5);
             let radius = (0..3)
                 .map(|i| ((hi[i] - lo[i]) * 0.5).powi(2))
