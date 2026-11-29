@@ -293,6 +293,10 @@ impl Controls {
         matches!(self.named_state(name), State::Active | State::Activated)
     }
 
+    pub(crate) fn raw_pressed(&self, code: u8) -> bool {
+        self.hardware.current[usize::from(code)] != 0
+    }
+
     pub fn edge(&self, id: usize) -> Option<(&'static str, &str)> {
         let binding = &self.bindings[id];
         // Core dispatches by numeric control ID. The global lock only applies

@@ -15,11 +15,25 @@ mod collision;
 pub(crate) use collision::LocationCollisions;
 
 #[derive(Clone, Default)]
-pub(crate) struct LocationNavigation(Rc<RefCell<BTreeMap<u64, Rc<LocationPatch>>>>);
+pub(crate) struct LocationNavigation(Rc<RefCell<BTreeMap<u64, SharedLocation>>>);
+
+type SharedLocation = Rc<RefCell<LocationState>>;
+struct LocationState {
+    patch: Option<Rc<LocationPatch>>,
+    paused: bool,
+    draw_bars: bool,
+}
 
 impl LocationNavigation {
     pub(crate) fn patch(&self, location: EntityId) -> Option<Rc<LocationPatch>> {
-        self.0.borrow().get(&location.raw()).cloned()
+        self.0.borrow().get(&location.raw())?.borrow().patch.clone()
+    }
+
+    pub(crate) fn paused(&self, location: EntityId) -> bool {
+        self.0
+            .borrow()
+            .get(&location.raw())
+            .is_some_and(|scene| scene.borrow().paused)
     }
 }
 
@@ -35,7 +49,9 @@ const MODELS_PATH: i32 = 30140;
 const TEXTURES_PATH: i32 = 30141;
 const LIGHT_PATH: i32 = 30142;
 const SHADOW_PATH: i32 = 30143;
+const PAUSE: i32 = 30151;
 const EXTENDED: i32 = 30155;
+const VIEW_STATE_BARS: i32 = 30156;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()> {
@@ -54,6 +70,11 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
             model_path: String::new(),
             texture_path: String::new(),
             navigation: factory_navigation.clone(),
+            state: Rc::new(RefCell::new(LocationState {
+                patch: None,
+                paused: false,
+                draw_bars: true,
+            })),
             id: EntityId::INVALID,
             collisions: factory_collisions.clone(),
         }))
@@ -68,6 +89,7 @@ struct Location {
     id: EntityId,
     collisions: LocationCollisions,
     navigation: LocationNavigation,
+    state: SharedLocation,
     game: GameDirectory,
     models: Option<Models>,
     children: Vec<EntityId>,
@@ -205,6 +227,10 @@ impl Entity for Location {
         context.manager.set_layer_type(1, LayerType::Realize)?;
         context.manager.add_to_layer(0, context.id, 10)?;
         context.manager.add_to_layer(1, context.id, 100000)?;
+        self.navigation
+            .0
+            .borrow_mut()
+            .insert(self.id.raw(), self.state.clone());
         Ok(true)
     }
 
@@ -295,10 +321,7 @@ impl Entity for Location {
                     .and_then(|bytes| Ok(LocationPatch::read(&bytes)?));
                 match loaded {
                     Ok(patch) => {
-                        self.navigation
-                            .0
-                            .borrow_mut()
-                            .insert(self.id.raw(), Rc::new(patch));
+                        self.state.borrow_mut().patch = Some(Rc::new(patch));
                         true
                     }
                     Err(error) => {
@@ -340,6 +363,14 @@ impl Entity for Location {
                 if let Some(root) = context.attributes {
                     self.write_locators(context.store, root)?;
                 }
+                true
+            }
+            PAUSE => {
+                self.state.borrow_mut().paused = message.long()? != 0;
+                true
+            }
+            VIEW_STATE_BARS => {
+                self.state.borrow_mut().draw_bars = message.long()? != 0;
                 true
             }
             EXTENDED => {

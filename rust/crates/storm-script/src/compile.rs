@@ -1254,9 +1254,9 @@ impl Compiler<'_> {
             if self.take(";") {
                 continue;
             }
-            if self.is("break") {
-                // A break outside any case exits the current switch on the
-                // path where its preceding guards all missed.
+            if !self.is("case") && !self.is("default") {
+                // The native switch compiles ordinary statements between guards.
+                // They run only on the path where preceding guards missed.
                 self.statement(StatementScope::Braced)?;
                 continue;
             }

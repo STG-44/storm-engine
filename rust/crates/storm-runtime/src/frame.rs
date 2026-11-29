@@ -148,6 +148,21 @@ impl Engine {
             animals.update_view(&self.host);
         }
         for id in self.host.entities.layer_ids(LayerType::Execute) {
+            if let Some(cameras) = &self.host.location_cameras
+                && self.host.entities.is_valid(id)
+                && let Some((position, angles)) = cameras.execute(id, &self.host, delta_ms)?
+            {
+                let mut message = Message::new(
+                    "ffffff",
+                    position
+                        .into_iter()
+                        .chain(angles)
+                        .map(MessageValue::Float)
+                        .collect(),
+                )?;
+                self.runtime
+                    .emit("CameraPosAng", &mut message, &mut self.host, self.limits)?;
+            }
             if let Some(ships) = self.host.ships.clone()
                 && self.host.entities.is_valid(id)
                 && ships.owns(id)

@@ -472,6 +472,7 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
             &[
                 ("sockets", "Saber_belt", [0.4, 0.8, 0.0]),
                 ("sockets", "Saber_hand", [-0.25, 1.3, 0.0]),
+                ("head", "CAMERA", [0.0, 1.65, 0.0]),
             ],
         ),
     )?;
@@ -510,9 +511,13 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
     std::fs::write(
         files.0.join("main.c"),
         r#"
-        object loc, player, model;
+        object loc, player, model, camera;
+        float reportedX;
         #event_handler("gesture", "Gesture");
         #event_handler("unload", "Unload");
+        #event_handler("cameraRequested", "CameraRequested");
+        #event_handler("readCamera", "ReadCamera");
+        #event_handler("CameraPosAng", "CameraPosAng");
         void Main() {
             CreateEntity(&loc,"location");
             SendMessage(loc,"lssll",30100,"locators","",10,0);
@@ -525,12 +530,30 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
             float x,y,z;
             SendMessage(player,"leee",30202,&x,&y,&z);
             if (IsEntity(model) && x == 1.0 && y == 4.0 && z == -2.0) Trace("spawned");
+            SendMessage(player,"lsl",30373,"LockFightMode",true);
+            SendMessage(player,"lsl",30373,"SetFightMode",true);
+            if (!SendMessage(player,"ls",30373,"IsFightMode")) Trace("fight locked");
+            SendMessage(player,"lsl",30373,"LockFightMode",false);
+            SendMessage(player,"ls",30400,"None");
+            SendMessage(player,"l",30401);
+            SendMessage(player,"ls",30400,"Stay");
+            SendMessage(player,"l",30402);
+            string task;
+            SendMessage(player,"le",30403,&task);
+            if (task == "None") Trace("task restored");
+            CreateEntity(&camera,"locationcamera");
+            SendMessage(camera,"li",30500,player);
+            SendMessage(camera,"l",30510);
+            MapControl(CreateControl("ChrCamCameraSwitch"),9);
         }
         void Gesture() {
             SendMessage(player,"ls",30350,"gesture");
             SendMessage(player,"ll",21011,1);
         }
         void Unload() { DeleteClass(&player); }
+        void CameraRequested() { SendMessage(camera,"lfffl",30512,6.0,7.0,8.0,1); }
+        void CameraPosAng() { reportedX = GetEventData(); }
+        float ReadCamera() { return reportedX; }
     "#,
     )?;
     let game = GameDirectory::open(&files.0)?;
@@ -546,7 +569,16 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
         crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
     engine.register_service(models.clone())?;
     engine.frame(0)?;
-    assert_eq!(*trace.borrow(), ["spawned"]);
+    assert_eq!(
+        *trace.borrow(),
+        ["spawned", "fight locked", "task restored"]
+    );
+    let (eye, _) = engine
+        .host
+        .authored_camera()
+        .and_then(|view| view.native_pose())
+        .context("follow camera")?;
+    assert!((eye[0] - 1.0).abs() < 1e-5 && (eye[2] + 2.0 + 3.0 * 0.4_f32.cos()).abs() < 1e-5);
     let draws = models.draws()?;
     assert_eq!(draws.len(), 2);
     let [first, saber] = &draws[..] else {
@@ -585,12 +617,42 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
     let mut later = mesh.vertices.clone();
     skin.deform(&mut later, 2.5)?;
     assert!((later[0].position[0] - mesh.vertices[0].position[0] + 0.75).abs() < 1e-5);
+    engine.control_input(crate::ControlInput::Button {
+        code: 9,
+        pressed: true,
+    });
+    engine.frame(0)?;
+    engine.frame(0)?;
+    let (eye, _) = engine
+        .host
+        .authored_camera()
+        .and_then(|view| view.native_pose())
+        .context("eye camera")?;
+    assert!(
+        (eye[0] - 0.25).abs() < 1e-5 && (eye[1] - 5.65).abs() < 1e-5 && (eye[2] + 2.3).abs() < 1e-5,
+        "eye camera at {eye:?}"
+    );
+    assert!(models.draws()?.is_empty());
+    engine.emit_event("cameraRequested", &mut Message::new("", vec![])?)?;
+    engine.frame(0)?;
+    let (eye, _) = engine
+        .host
+        .authored_camera()
+        .and_then(|view| view.native_pose())
+        .context("fixed camera")?;
+    assert_eq!(eye, [6.0, 7.0, 8.0]);
+    assert_eq!(models.draws()?.len(), 2);
+    assert!(matches!(
+        engine.emit_event("readCamera", &mut Message::new("", vec![])?)?,
+        Some(storm_script::Value::Float(6.0))
+    ));
     engine.emit_event("unload", &mut Message::new("", vec![])?)?;
     engine.frame(16)?;
     assert!(!models.live_ids()?.contains(&first.entity));
     assert!(!models.live_ids()?.contains(&saber.entity));
     engine.frame(16)?;
     assert!(models.draws()?.is_empty());
+    assert!(engine.host.authored_camera().is_none());
     Ok(())
 }
 

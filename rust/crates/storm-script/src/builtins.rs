@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 pub(crate) fn implemented_arity(name: &str) -> Option<usize> {
     Some(match name {
         "getengineversion" => 0,
-        "strlen" | "abs" | "sin" | "cos" | "acos" | "sqrt" | "sti" | "makeint" | "stf"
+        "strlen" | "abs" | "sin" | "cos" | "acos" | "sqrt" | "sqr" | "sti" | "makeint" | "stf"
         | "makefloat" | "getarraysize" | "getattributesnum" | "getattributename"
         | "getattributevalue" | "testref" => 1,
         "getsymbol" | "and" | "or" | "shl" | "shr" | "pow" | "setarraysize" | "checkattribute"
@@ -159,7 +159,7 @@ pub(crate) fn call(name: &str, arguments: &[Value]) -> Result<Value> {
             .map_or(-1, |offset| (start + offset) as i32);
         return Ok(Value::Int(offset));
     }
-    if matches!(name, "sin" | "cos" | "acos" | "sqrt") {
+    if matches!(name, "sin" | "cos" | "acos" | "sqrt" | "sqr") {
         return match (name, value) {
             ("sin", Value::Int(value)) => Ok(Value::Float((value as f32).sin())),
             ("sin", Value::Float(value)) => Ok(Value::Float(f64::from(value).sin() as f32)),
@@ -188,6 +188,8 @@ pub(crate) fn call(name: &str, arguments: &[Value]) -> Result<Value> {
                 Ok(Value::Float(value.sqrt()))
             }
             ("sqrt", Value::Int(_)) => anyhow::bail!("negative sqrt argument"),
+            ("sqr", Value::Int(value)) => Ok(Value::Int(value.wrapping_mul(value))),
+            ("sqr", Value::Float(value)) => Ok(Value::Float(value * value)),
             _ => anyhow::bail!("invalid {name} argument"),
         };
     }

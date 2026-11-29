@@ -49,6 +49,7 @@ pub struct NativeHost {
     pub(crate) animals: Option<crate::animals::Animals>,
     pub(crate) location_collisions: Option<crate::location::LocationCollisions>,
     pub(crate) location_navigation: Option<crate::location::LocationNavigation>,
+    pub(crate) location_cameras: Option<crate::location_camera::Cameras>,
     pub(crate) ships: Option<crate::ship::Ships>,
     pub(crate) ship_lights: Option<crate::ship_lights::ShipLights>,
     pub(crate) weather: Option<crate::weather::Weather>,
@@ -104,6 +105,7 @@ impl NativeHost {
             animals: None,
             location_collisions: None,
             location_navigation: None,
+            location_cameras: None,
             coast_foams: None,
             ships: None,
             ship_lights: None,
@@ -174,7 +176,10 @@ impl NativeHost {
             .is_some_and(Interfaces::editor_focused)
     }
     pub fn authored_camera(&self) -> Option<storm_render::model::OrbitCamera> {
-        self.back_scenes.as_ref()?.camera(&self.entities)
+        self.back_scenes
+            .as_ref()
+            .and_then(|scenes| scenes.camera(&self.entities))
+            .or_else(|| self.location_cameras.as_ref()?.view(&self.entities))
     }
     pub fn glow_parameters(&self) -> GlowParameters {
         self.glow_parameters.get()

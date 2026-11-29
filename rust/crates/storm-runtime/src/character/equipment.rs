@@ -20,6 +20,7 @@ pub(super) fn weapon_sockets(geometry: &Geometry) -> [[Option<Socket>; 2]; 3] {
 pub(super) struct Equipment {
     models: [Option<EntityId>; 3],
     sabers_in_hand: bool,
+    gun_in_hand: bool,
 }
 
 impl Equipment {
@@ -63,6 +64,10 @@ impl Equipment {
         self.sabers_in_hand = in_hand;
     }
 
+    pub(super) fn draw_gun(&mut self, in_hand: bool) {
+        self.gun_in_hand = in_hand;
+    }
+
     pub(super) fn clear(&mut self, entities: &mut EntityManager) {
         for id in self.models.iter_mut().filter_map(Option::take) {
             entities.erase(id);
@@ -79,7 +84,11 @@ impl Equipment {
             return Ok(());
         }
         let sockets: [Option<Socket>; 3] = std::array::from_fn(|slot| {
-            let drawn = usize::from(slot != GUN && self.sabers_in_hand);
+            let drawn = usize::from(if slot == GUN {
+                self.gun_in_hand
+            } else {
+                self.sabers_in_hand
+            });
             self.models[slot].and(playback.sockets[slot][drawn])
         });
         let matrices = playback.source.skinning().attachment_matrices(

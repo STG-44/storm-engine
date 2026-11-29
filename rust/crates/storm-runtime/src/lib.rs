@@ -17,6 +17,7 @@ mod host;
 pub mod interface;
 mod lightning;
 mod location;
+mod location_camera;
 mod locator;
 mod particles;
 mod rain;

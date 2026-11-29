@@ -1,4 +1,5 @@
 //! Nearest segment hits on the native GM collision faces.
+use glam::{Mat4, Vec3};
 use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
 use storm_core::EntityId;
 use storm_formats::geometry::CollisionMesh;
@@ -8,7 +9,7 @@ use storm_render::model::native_model_matrix;
 pub(crate) struct LocationCollisions(Rc<RefCell<BTreeMap<u64, Vec<ModelCollider>>>>);
 
 impl LocationCollisions {
-    pub(super) fn add(&self, location: EntityId, model: EntityId, mesh: CollisionMesh) {
+    pub(crate) fn add(&self, location: EntityId, model: EntityId, mesh: CollisionMesh) {
         let mut faces = mesh
             .triangles
             .into_iter()
@@ -74,6 +75,39 @@ impl LocationCollisions {
         }
         hit.then_some(nearest)
     }
+
+    /// Visit the world-space faces in a local collision volume.
+    pub(crate) fn nearby_faces(
+        &self,
+        location: EntityId,
+        center: Vec3,
+        radius: f32,
+        mut visit: impl FnMut([Vec3; 3]),
+    ) {
+        let locations = self.0.borrow();
+        let Some(models) = locations.get(&location.raw()) else {
+            return;
+        };
+        for model in models {
+            let world_to_local = Mat4::from_cols_array(&model.world_to_local);
+            let local_to_world = world_to_local.inverse();
+            let local_center = world_to_local.transform_point3(center);
+            let squared_enclosure = world_to_local.x_axis.truncate().length_squared()
+                + world_to_local.y_axis.truncate().length_squared()
+                + world_to_local.z_axis.truncate().length_squared();
+            model.tree.nearby(
+                &model.faces,
+                local_center,
+                radius * radius * squared_enclosure,
+                &mut |face| {
+                    visit(
+                        face.points
+                            .map(|point| local_to_world.transform_point3(Vec3::from_array(point))),
+                    )
+                },
+            );
+        }
+    }
 }
 
 struct ModelCollider {
@@ -116,6 +150,11 @@ impl Bounds {
             }
         }
         true
+    }
+
+    fn near(self, center: Vec3, squared_radius: f32) -> bool {
+        let nearest = center.clamp(Vec3::from_array(self.min), Vec3::from_array(self.max));
+        center.distance_squared(nearest) <= squared_radius
     }
 }
 
@@ -222,6 +261,32 @@ impl Node {
             Contents::Branch(children) => {
                 let left = children[0].trace(faces, start, direction, nearest);
                 children[1].trace(faces, start, direction, nearest) || left
+            }
+        }
+    }
+
+    fn nearby(
+        &self,
+        faces: &[Face],
+        center: Vec3,
+        squared_radius: f32,
+        visit: &mut impl FnMut(&Face),
+    ) {
+        if !self.bounds.near(center, squared_radius) {
+            return;
+        }
+        match &self.contents {
+            Contents::Leaf(indices) => {
+                for face in &faces[indices.clone()] {
+                    if face.bounds.near(center, squared_radius) {
+                        visit(face);
+                    }
+                }
+            }
+            Contents::Branch(children) => {
+                for child in children.iter() {
+                    child.nearby(faces, center, squared_radius, visit);
+                }
             }
         }
     }

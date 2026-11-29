@@ -99,6 +99,9 @@ fn startup_math_and_color_builtins_use_original_numeric_types() -> Result<()> {
     assert_eq!(eval("float", "pow(10.0, -2)")?, Value::Float(0.01));
     assert_eq!(eval("float", r#"pow("2.5", 2)"#)?, Value::Float(6.25));
     assert_eq!(eval("float", "pow(-2.0, 3)")?, Value::Float(-8.0));
+    assert_eq!(eval("int", "sqr(-5)")?, Value::Int(25));
+    assert_eq!(eval("float", "sqr(-1.5)")?, Value::Float(2.25));
+    assert!(eval("float", r#"sqr("4")"#).is_err());
     assert_eq!(eval("float", "cos(1)")?, Value::Float(1.0_f32.cos()));
     assert_eq!(eval("float", "acos(-1)")?, Value::Float((-1.0_f32).acos()));
     assert_eq!(eval("float", "acos(1.0)")?, Value::Float(0.0));
@@ -700,6 +703,21 @@ fn switch_retains_one_selector_and_stops_at_the_first_matching_explicit_break() 
         Value::Int(20)
     );
     assert_eq!(host.0, 1);
+    Ok(())
+}
+
+#[test]
+fn switch_runs_statements_between_missed_guards() -> Result<()> {
+    let program = Program::compile(
+        "int main(int node){int n=0;switch(node){case 0:n=27;break;
+          n=42;case 1:n+=2;break;default:n+=3;break;}return n;}",
+    )?;
+    for (node, expected) in [(0, 27), (1, 44), (2, 45)] {
+        assert_eq!(
+            program.call("main", &[Value::Int(node)], &mut (), Limits::default())?,
+            Value::Int(expected)
+        );
+    }
     Ok(())
 }
 

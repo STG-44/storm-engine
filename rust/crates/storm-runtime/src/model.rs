@@ -73,6 +73,7 @@ struct Shared {
     texture_path: RefCell<String>,
     texture_paths: Rc<RefCell<TexturePaths>>,
     ambient_light: Rc<Cell<Option<[u8; 3]>>>,
+    camera_hidden: Cell<Option<EntityId>>,
     models: RefCell<BTreeMap<u64, Rc<RefCell<State>>>>,
     draws: RefCell<Vec<Draw>>,
 }
@@ -88,6 +89,7 @@ impl Models {
             texture_path: RefCell::default(),
             texture_paths: host.texture_paths.clone(),
             ambient_light: host.ambient_light.clone(),
+            camera_hidden: Cell::default(),
             models: RefCell::default(),
             draws: RefCell::default(),
         }));
@@ -113,6 +115,14 @@ impl Models {
             .copied()
             .map(EntityId::from_raw)
             .collect())
+    }
+
+    pub(crate) fn hide_for_camera(&self, model: Option<EntityId>) {
+        self.0.camera_hidden.set(model);
+    }
+
+    pub(crate) fn visible_to_camera(&self, model: EntityId) -> bool {
+        self.0.camera_hidden.get() != Some(model)
     }
     pub fn draws(&self) -> Result<Vec<Draw>> {
         Ok(self
@@ -425,6 +435,7 @@ impl Entity for Actor {
     }
     fn process_stage_checked(&mut self, stage: Stage, _: u32) -> Result<()> {
         if stage == Stage::Realize
+            && self.shared.visible_to_camera(self.id)
             && let Some(draw) = self.shared.loaded(self.id)?
         {
             self.shared.queue_draw(draw)?;

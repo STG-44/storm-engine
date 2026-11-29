@@ -223,6 +223,39 @@ impl OrbitCamera {
         clip: [f32; 2],
     ) -> Result<Self> {
         native_model_matrix(matrix)?;
+        let forward = Vec3::from_slice(&matrix[8..11]);
+        let position = Vec3::from_slice(&matrix[12..15]) - 0.1 * forward;
+        Self::from_native_basis(matrix, position, horizontal_fov, clip)
+    }
+
+    pub fn from_native_view(
+        position: [f32; 3],
+        target: [f32; 3],
+        up: [f32; 3],
+        horizontal_fov: f32,
+        clip: [f32; 2],
+    ) -> Result<Self> {
+        let position = Vec3::from_array(position);
+        let forward = (Vec3::from_array(target) - position).normalize_or_zero();
+        let right = Vec3::from_array(up).cross(forward).normalize_or_zero();
+        let up = forward.cross(right);
+        let basis = Mat4::from_cols(
+            right.extend(0.0),
+            up.extend(0.0),
+            forward.extend(0.0),
+            position.extend(1.0),
+        )
+        .to_cols_array();
+        native_model_matrix(basis)?;
+        Self::from_native_basis(basis, position, horizontal_fov, clip)
+    }
+
+    fn from_native_basis(
+        matrix: [f32; 16],
+        position: Vec3,
+        horizontal_fov: f32,
+        clip: [f32; 2],
+    ) -> Result<Self> {
         ensure!(
             horizontal_fov > 0.0
                 && horizontal_fov < std::f32::consts::PI
@@ -232,7 +265,6 @@ impl OrbitCamera {
             "invalid authored camera lens"
         );
         let forward = Vec3::from_slice(&matrix[8..11]);
-        let position = Vec3::from_slice(&matrix[12..15]) - 0.1 * forward;
         let angles = if forward.y.abs() < 1.0 {
             [
                 (-forward.y).asin(),

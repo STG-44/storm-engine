@@ -549,7 +549,22 @@ The scoped loading budget covers the original `Sharlie_Start` delayed
 quest, which iterates the full character roster on entry to `My_Campus`.
 The unchanged new-game scripts loaded `Sharle_1` with `man_A` and placed
 the player at `rld.loc2`, using the authored walk mesh for deck height.
-Character task routing, combat and the game camera remain pending.
+The native actors handle the `None` and `Stay` tasks, task stack and
+dialog and fight locks used during this entry. Scripted pathfinding and
+combat remain pending.
+
+`LocationCamera` follows the target, shortens its arm using the angular
+collision volume against location GM triangles, and blends to fixed
+scripted shots. It also implements the eye view using the animated GM
+camera locator, free view, the authored lens and camera-shuttle settings,
+and the original `CameraPosAng` event. Recorded camera tracks and the
+swimming height adjustment remain pending.
+
+The script VM evaluates statements between switch guards when the
+preceding cases miss, and `Sqr` preserves the input's integer or float
+type. The unchanged new-game replay finishes the cabin entry, loads
+Gérard, and runs the first dialog's scripted camera setup. The next
+unported class at the location-load event is `battle_land_interface`.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

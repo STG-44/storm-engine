@@ -41,6 +41,9 @@ const SET_BLADE: i32 = 30360;
 const SET_GUN: i32 = 30361;
 const FIGHT_LEVEL: i32 = 30362;
 const EXTENDED: i32 = 30373;
+const SET_TASK: i32 = 30400;
+const PUSH_TASK: i32 = 30401;
+const POP_TASK: i32 = 30402;
 const GET_TASK: i32 = 30403;
 const REALIZE: u8 = 1;
 const SUN_TRACE: u8 = 18;
@@ -51,13 +54,42 @@ pub(crate) struct Pose {
     pub angle: f32,
 }
 
+#[derive(Clone)]
+pub(crate) struct CharacterView {
+    pub location: EntityId,
+    pub model: EntityId,
+    pub pose: Pose,
+    pub fighting: bool,
+    pub in_dialog: bool,
+    head: Option<Socket>,
+    animation: Rc<CharacterAnimation>,
+    frame: f32,
+}
+
+impl CharacterView {
+    pub(crate) fn eyes(&self) -> [f32; 3] {
+        let eye = self.animation.skinning().attachment_matrices(
+            self.frame,
+            pose_matrix(self.pose),
+            [self.head],
+        )[0];
+        eye.map_or_else(
+            || {
+                let [x, y, z] = self.pose.position;
+                [x, y + 1.8, z]
+            },
+            |matrix| std::array::from_fn(|axis| matrix[12 + axis] - 0.3 * matrix[8 + axis]),
+        )
+    }
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Characters(Rc<RefCell<BTreeMap<u64, (EntityId, Pose)>>>);
+pub(crate) struct Characters(Rc<RefCell<BTreeMap<u64, CharacterView>>>);
 
 impl Characters {
     pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()> {
         let characters = Self::default();
-        for (class, player) in [("Player", true), ("NPCharacter", false)] {
+        for class in ["Player", "NPCharacter"] {
             let characters = characters.clone();
             let models = host.models.clone();
             let navigation = host.location_navigation.clone();
@@ -81,7 +113,12 @@ impl Characters {
                     detectors: Vec::new(),
                     male: true,
                     fight_level: 0.0,
-                    player,
+                    task: IdleTask::Stay,
+                    tasks: Vec::new(),
+                    fight_locked: false,
+                    fight_unarmed: false,
+                    fighting: false,
+                    in_dialog: false,
                 }))
             })?;
         }
@@ -90,7 +127,11 @@ impl Characters {
     }
 
     pub(crate) fn pose(&self, id: EntityId) -> Option<Pose> {
-        self.0.borrow().get(&id.raw()).map(|(_, pose)| *pose)
+        self.0.borrow().get(&id.raw()).map(|view| view.pose)
+    }
+
+    pub(crate) fn view(&self, id: EntityId) -> Option<CharacterView> {
+        self.0.borrow().get(&id.raw()).cloned()
     }
 
     fn occupied(
@@ -100,12 +141,15 @@ impl Characters {
         position: [f32; 3],
         manager: &EntityManager,
     ) -> bool {
-        self.0.borrow().iter().any(|(&id, &(owner, pose))| {
-            if owner != location || id == ignore.raw() || !manager.is_valid(EntityId::from_raw(id))
+        self.0.borrow().iter().any(|(&id, view)| {
+            if view.location != location
+                || id == ignore.raw()
+                || !manager.is_valid(EntityId::from_raw(id))
             {
                 return false;
             }
-            let [dx, dy, dz] = std::array::from_fn(|axis| position[axis] - pose.position[axis]);
+            let [dx, dy, dz] =
+                std::array::from_fn(|axis| position[axis] - view.pose.position[axis]);
             // Supervisor::CheckPosition uses the native squared-distance comparison.
             dy.abs() <= 1.8 * 0.8 && dx * dx + dz * dz <= 0.4 * 0.8
         })
@@ -118,6 +162,7 @@ struct Playback {
     idle: Option<Action>,
     selected: Option<Action>,
     sockets: [[Option<Socket>; 2]; 3],
+    head: Option<Socket>,
     seconds: f32,
 }
 
@@ -150,14 +195,72 @@ struct Actor {
     detectors: Vec<String>,
     male: bool,
     fight_level: f32,
-    player: bool,
+    task: IdleTask,
+    tasks: Vec<IdleTask>,
+    fight_locked: bool,
+    fight_unarmed: bool,
+    fighting: bool,
+    in_dialog: bool,
+}
+
+#[derive(Clone, Copy)]
+enum IdleTask {
+    None,
+    Stay,
+}
+
+impl IdleTask {
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Stay => "Stay",
+        }
+    }
 }
 
 impl Actor {
+    fn set_fight_mode(&mut self, fighting: bool) -> bool {
+        let old = self.fighting;
+        if old != fighting
+            && !self.fight_locked
+            && (self.fight_unarmed || self.equipment.saber_equipped())
+        {
+            self.fighting = fighting;
+            self.equipment.draw_sabers(fighting);
+            self.publish_view();
+        }
+        old
+    }
+
+    fn set_task(&mut self, task: IdleTask) {
+        self.task = task;
+        if matches!(task, IdleTask::Stay) {
+            self.set_fight_mode(false);
+        }
+    }
+
     fn models(&self) -> Result<&Models> {
         self.models
             .as_ref()
             .context("native character requires MODELR")
+    }
+
+    fn publish_view(&self) {
+        if self.published
+            && let Some(model) = &self.model
+        {
+            let view = CharacterView {
+                location: self.location,
+                model: model.id,
+                pose: self.pose,
+                fighting: self.fighting,
+                in_dialog: self.in_dialog,
+                head: model.head,
+                animation: model.source.clone(),
+                frame: model.frame(),
+            };
+            self.characters.0.borrow_mut().insert(self.id.raw(), view);
+        }
     }
 
     fn load_model(
@@ -180,7 +283,7 @@ impl Actor {
             &format!("RESOURCE/MODELS/Characters/{name}.gm"),
             64 * 1024 * 1024,
         )?;
-        let sockets = weapon_sockets(&Geometry::read(&bytes)?);
+        let geometry = Geometry::read(&bytes)?;
         let id = context.manager.create("MODELR", context.store, None)?;
         let idle = source.action("idle_1").or_else(|| source.action("idle"));
         let model = Playback {
@@ -188,7 +291,8 @@ impl Actor {
             source,
             idle,
             selected: None,
-            sockets,
+            sockets: weapon_sockets(&geometry),
+            head: geometry.attachment("camera"),
             seconds: 0.0,
         };
         let install = (|| -> Result<()> {
@@ -206,6 +310,7 @@ impl Actor {
         if let Some(old) = self.model.replace(model) {
             context.manager.erase(old.id);
         }
+        self.publish_view();
         Ok(())
     }
 
@@ -228,10 +333,7 @@ impl Actor {
         self.models()?.set_matrix(model.id, pose_matrix(pose))?;
         self.pose = pose;
         self.published = true;
-        self.characters
-            .0
-            .borrow_mut()
-            .insert(self.id.raw(), (self.location, pose));
+        self.publish_view();
         Ok(true)
     }
 
@@ -308,12 +410,7 @@ impl Actor {
             self.models()?.set_matrix(model.id, pose_matrix(pose))?;
         }
         self.pose = pose;
-        if self.published {
-            self.characters
-                .0
-                .borrow_mut()
-                .insert(self.id.raw(), (self.location, pose));
-        }
+        self.publish_view();
         Ok(true)
     }
 
@@ -372,11 +469,21 @@ impl Entity for Actor {
             return Ok(());
         };
         match stage {
-            Stage::Execute => {
+            Stage::Execute
+                if !self
+                    .navigation
+                    .as_ref()
+                    .is_some_and(|nav| nav.paused(self.location)) =>
+            {
                 model.seconds += delta as f32 * 0.001;
                 models.set_character_frame(model.id, model.frame())?;
+                self.publish_view();
             }
-            Stage::Realize if self.published => self.equipment.realize(models, model, self.pose)?,
+            Stage::Realize
+                if self.published && !self.fight_unarmed && models.visible_to_camera(model.id) =>
+            {
+                self.equipment.realize(models, model, self.pose)?;
+            }
             _ => {}
         }
         Ok(())
@@ -574,10 +681,36 @@ impl Entity for Actor {
                 self.fight_level = message.float()?.clamp(0.0, 1.0);
                 true
             }
+            SET_TASK => {
+                let name = message.string()?;
+                let task = match name.to_ascii_lowercase().as_str() {
+                    "none" => IdleTask::None,
+                    "stay" => IdleTask::Stay,
+                    _ => bail!("unported native character task {name}"),
+                };
+                self.set_task(task);
+                true
+            }
+            PUSH_TASK => {
+                if self.tasks.len() >= 16 {
+                    false
+                } else {
+                    self.tasks.push(self.task);
+                    true
+                }
+            }
+            POP_TASK => {
+                if let Some(task) = self.tasks.pop() {
+                    self.set_task(task);
+                    true
+                } else {
+                    false
+                }
+            }
             GET_TASK => {
-                message.script_variable()?.set(ScriptScalar::String(
-                    if self.player { "none" } else { "stay" }.into(),
-                ))?;
+                message
+                    .script_variable()?
+                    .set(ScriptScalar::String(self.task.name().into()))?;
                 true
             }
             EXTENDED => match message.string()?.to_ascii_lowercase().as_str() {
@@ -585,8 +718,28 @@ impl Entity for Actor {
                     self.male = message.long()? != 0;
                     true
                 }
+                "lockfightmode" => {
+                    self.fight_locked = message.long()? != 0;
+                    true
+                }
+                "setfightwoweapon" => {
+                    self.fight_unarmed = message.long()? != 0;
+                    true
+                }
+                "setfightmode" => self.set_fight_mode(message.long()? != 0),
+                "isfightmode" | "checkfightmode" => self.fighting,
+                "indialog" => {
+                    self.in_dialog = message.long()? != 0;
+                    self.publish_view();
+                    true
+                }
+                "gunbelt" => {
+                    self.equipment.draw_gun(message.long()? == 0);
+                    false
+                }
                 "issetbalde" => self.equipment.saber_equipped(),
-                "isfightmode" | "isdead" => false,
+                "isactive" => self.published,
+                "isdead" => false,
                 "disttolocator" => {
                     let group = message.string()?.to_owned();
                     let name = message.string()?.to_owned();
