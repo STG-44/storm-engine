@@ -1407,6 +1407,80 @@ fn location_techniques_change_the_pixels_of_an_existing_model() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native GPU or software Vulkan"]
+fn authored_location_windows_blend_low_alpha_over_opaque_models() -> Result<()> {
+    let files = fixture()?;
+    let geometry = storm_formats::geometry::Geometry::read(&std::fs::read(
+        files.0.join("RESOURCE/MODELS/root_yard.gm"),
+    )?)?;
+    for name in geometry.textures {
+        let name = name.replace('\\', "/");
+        let name = if name.ends_with(".tx") {
+            name
+        } else {
+            format!("{name}.tx")
+        };
+        let mut pixels: Vec<_> = [0u32, 1, 1, 1, 21, 4]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        // BGRA8 blue at 12.5%. The opaque material would discard it.
+        pixels.extend([255, 0, 0, 32]);
+        std::fs::write(
+            files.0.join("RESOURCE/Textures/alternate").join(name),
+            pixels,
+        )?;
+    }
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc;
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"ls",30141,"alternate");
+            SendMessage(loc,"lssl",30100,"root_yard","locationwindows",10);
+            SendMessage(loc,"ls",30141,"");
+            SendMessage(loc,"lssl",30100,"root_yard","",20);
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let draws = models.draws()?;
+    assert_eq!(draws.len(), 2);
+    assert_eq!(draws[0].part, DrawPart::LocationWindows);
+    assert_eq!(draws[1].part, DrawPart::Body);
+
+    let instance = storm_render::create_instance(wgpu::Backends::PRIMARY)?;
+    let gpu = pollster::block_on(storm_render::Gpu::request(&instance, None))?;
+    let live = models.live_ids()?;
+    let mut scenes = ModelScenes::default();
+    scenes.prepare(&gpu, &draws, &live)?;
+    let through_glass = scenes.offscreen(&gpu, 320, 240, 0.0)?;
+    scenes.prepare(&gpu, &draws[1..], &live)?;
+    let bare_model = scenes.offscreen(&gpu, 320, 240, 0.0)?;
+    let blended_pixels = through_glass
+        .rgba
+        .chunks_exact(4)
+        .zip(bare_model.rgba.chunks_exact(4))
+        .filter(|(glass, bare)| {
+            bare[2] == 0 && glass[2] > 10 && glass[0] > 10 && glass[0] < bare[0]
+        })
+        .count();
+    assert!(
+        blended_pixels > 100,
+        "expected blue glass over the red model, counted {blended_pixels} pixels"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native GPU or software Vulkan"]
 fn script_model_reloads_change_real_gpu_pixels_and_owner_removal_releases_cached_scenes()
 -> Result<()> {
     let files = fixture()?;

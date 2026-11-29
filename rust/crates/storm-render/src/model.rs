@@ -566,7 +566,15 @@ struct DrawMesh {
     rigging_culled: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Material {
+    Opaque,
+    Menu,
+    LocationWindows,
+}
+
 pub struct ModelScene {
+    material: Material,
     sail_pipelines: [wgpu::RenderPipeline; 2],
     particle_pipeline: wgpu::RenderPipeline,
     ship: ShipAsset,
@@ -747,11 +755,19 @@ fn model_camera_group(
 
 impl ModelScene {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
-        Self::with_material(gpu, format, asset, false, false)
+        Self::with_material(gpu, format, asset, Material::Opaque, false)
     }
 
     pub fn menu(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
-        Self::with_material(gpu, format, asset, true, false)
+        Self::with_material(gpu, format, asset, Material::Menu, false)
+    }
+
+    pub fn location_windows(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        asset: &ModelAsset,
+    ) -> Result<Self> {
+        Self::with_material(gpu, format, asset, Material::LocationWindows, false)
     }
 
     pub fn instanced(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
@@ -761,14 +777,14 @@ impl ModelScene {
                 && mesh.dynamic.is_none()),
             "instanced models require static geometry"
         );
-        Self::with_material(gpu, format, asset, false, true)
+        Self::with_material(gpu, format, asset, Material::Opaque, true)
     }
 
     fn with_material(
         gpu: &Gpu,
         format: wgpu::TextureFormat,
         asset: &ModelAsset,
-        menu: bool,
+        material: Material,
         instanced: bool,
     ) -> Result<Self> {
         asset.ship_state.validate(&asset.ship)?;
@@ -995,7 +1011,7 @@ impl ModelScene {
         let depth = Some(opaque_depth());
         let target = Some(wgpu::ColorTargetState {
             format,
-            blend: menu.then_some(wgpu::BlendState::ALPHA_BLENDING),
+            blend: (material != Material::Opaque).then_some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1037,14 +1053,19 @@ impl ModelScene {
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: depth.clone(),
+            depth_stencil: depth.clone().map(|mut state| {
+                if material == Material::LocationWindows {
+                    state.depth_write_enabled = Some(false);
+                }
+                state
+            }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(if menu {
-                    "menu_fragment"
-                } else {
-                    "fragment_main"
+                entry_point: Some(match material {
+                    Material::Opaque => "fragment_main",
+                    Material::Menu => "menu_fragment",
+                    Material::LocationWindows => "location_windows_fragment",
                 }),
                 compilation_options: Default::default(),
                 targets: std::slice::from_ref(&target),
@@ -1176,6 +1197,7 @@ impl ModelScene {
             });
         }
         Ok(Self {
+            material,
             sail_pipelines,
             particle_pipeline,
             ship: asset.ship.clone(),
@@ -1691,8 +1713,19 @@ impl ModelScene {
             Water::Configured(renderer, _) => renderer.encode(&mut pass),
         }
         for particles in [false, true] {
-            for scene in scenes.iter() {
+            for scene in scenes
+                .iter()
+                .filter(|scene| scene.material != Material::LocationWindows)
+            {
                 scene.encode_meshes(&mut pass, seconds, particles);
+            }
+            if !particles {
+                for scene in scenes
+                    .iter()
+                    .filter(|scene| scene.material == Material::LocationWindows)
+                {
+                    scene.encode_meshes(&mut pass, seconds, false);
+                }
             }
             if !particles && let Some((renderer, _)) = &coast_foam {
                 renderer.encode(&mut pass);

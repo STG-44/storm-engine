@@ -88,23 +88,33 @@ fn shade(input:Output,texel:vec4<f32>,alpha:f32)->vec4<f32> {
     if alpha<=160.0/255.0 {discard;}
     return shade(input,texel,alpha);
 }
-@fragment fn fragment_main(input: Output) -> @location(0) vec4<f32> {
+fn lit_model_color(input: Output, color: vec3<f32>) -> vec3<f32> {
     // Some original models (including cannon_x.gm) contain only zero normals.
     let face_normal = cross(dpdx(input.world_position), dpdy(input.world_position));
     let candidate = select(face_normal, input.normal, dot(input.normal, input.normal) > 1e-8);
     let normal = candidate * inverseSqrt(max(dot(candidate, candidate), 1e-12));
-    let texel = textureSample(surface, surface_sampler, input.uv);
-    if texel.a < 0.25 {
-        discard;
-    }
     if object.ambient != 0u {
         let rgb = vec3u(object.ambient >> 16u, object.ambient >> 8u, object.ambient) & vec3u(255u);
         let ambient = vec3f(rgb) / 255.0;
         let direct = 0.65 * abs(dot(normal, normalize(camera.light.xyz)));
-        return vec4(texel.rgb * input.color.rgb * min(ambient + vec3f(direct), vec3f(1.0)), 1.0);
+        return color * input.color.rgb * min(ambient + vec3f(direct), vec3f(1.0));
     }
     let light = 0.35 + 0.65 * abs(dot(normal, normalize(camera.light.xyz)));
-    return vec4(texel.rgb * input.color.rgb * light * vec3(1.02, 1.0, 0.96), 1.0);
+    return color * input.color.rgb * light * vec3(1.02, 1.0, 0.96);
+}
+
+@fragment fn fragment_main(input: Output) -> @location(0) vec4<f32> {
+    let texel = textureSample(surface, surface_sampler, input.uv);
+    let color = lit_model_color(input, texel.rgb);
+    if texel.a < 0.25 {
+        discard;
+    }
+    return vec4(color, 1.0);
+}
+
+@fragment fn location_windows_fragment(input: Output) -> @location(0) vec4<f32> {
+    let texel = textureSample(surface, surface_sampler, input.uv);
+    return vec4(lit_model_color(input, texel.rgb), texel.a);
 }
 
 @fragment fn particle_fragment(input: Output) -> @location(0) vec4<f32> {

@@ -28,6 +28,7 @@ const MAX_DRAWS: usize = 256;
 pub enum DrawPart {
     Body,
     Character,
+    LocationWindows,
     MenuItem(u8, bool),
     Sails,
     Ropes,
@@ -52,6 +53,7 @@ pub struct Draw {
 }
 struct State {
     geometry: Option<Rc<ModelAsset>>,
+    location_windows: bool,
     source: Option<PathBuf>,
     matrix: [f32; 16],
     character_frame: Option<f32>,
@@ -61,6 +63,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             geometry: None,
+            location_windows: false,
             source: None,
             matrix: IDENTITY,
             character_frame: None,
@@ -164,6 +167,8 @@ impl Models {
             rig: None,
             part: if state.character_frame.is_some() {
                 DrawPart::Character
+            } else if state.location_windows {
+                DrawPart::LocationWindows
             } else {
                 DrawPart::Body
             },
@@ -204,6 +209,22 @@ impl Models {
     pub(crate) fn load_into(&self, id: EntityId, name: &str, prefix: &str) -> Result<()> {
         let (path, asset) = self.load_geometry(name, prefix)?;
         self.set_asset(id, asset, Some(path))
+    }
+
+    pub(crate) fn set_location_windows(&self, id: EntityId) -> Result<()> {
+        let models = self
+            .0
+            .models
+            .try_borrow()
+            .context("reentrant model registry")?;
+        let state = models
+            .get(&id.raw())
+            .context("missing window model owner")?;
+        state
+            .try_borrow_mut()
+            .context("reentrant model state")?
+            .location_windows = true;
+        Ok(())
     }
 
     pub(crate) fn load_character(

@@ -154,6 +154,8 @@ impl ModelScenes {
                     ModelScene::instanced(gpu, self.format, &draw.asset)?
                 } else if matches!(draw.part, DrawPart::MenuItem(..)) {
                     ModelScene::menu(gpu, self.format, &draw.asset)?
+                } else if draw.part == DrawPart::LocationWindows {
+                    ModelScene::location_windows(gpu, self.format, &draw.asset)?
                 } else {
                     ModelScene::new(gpu, self.format, &draw.asset)?
                 };
@@ -199,7 +201,9 @@ impl ModelScenes {
         for (key, (owner, scene)) in previous {
             // The underlying model can stay live after its SAIL group is retired.
             let keep = match owner.part {
-                DrawPart::Body | DrawPart::Character => live.contains(&owner.id),
+                DrawPart::Body | DrawPart::Character | DrawPart::LocationWindows => {
+                    live.contains(&owner.id)
+                }
                 DrawPart::MenuItem(..) => owner.asset.strong_count() > 0,
                 _ => false,
             };

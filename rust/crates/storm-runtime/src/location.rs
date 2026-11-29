@@ -122,6 +122,7 @@ impl Location {
         &self,
         context: &mut EntityMessage<'_>,
         name: &str,
+        technique: &str,
         level: u32,
     ) -> Result<(EntityId, Vec<Label>)> {
         let path = format!("{}{name}", self.model_path);
@@ -140,6 +141,9 @@ impl Location {
                 || geometry.child_labels().next().is_some()
             {
                 models.load_into(id, &path, &self.texture_path)?;
+                if technique.eq_ignore_ascii_case("LocationWindows") {
+                    models.set_location_windows(id)?;
+                }
             }
             context.manager.add_to_layer(1, id, level)?;
             for (layer, priority) in [(26, 10), (18, 10), (27, 100), (28, 100)] {
@@ -265,13 +269,13 @@ impl Entity for Location {
             }
             ADD_MODEL => {
                 let name = message.string()?.to_owned();
-                let _technique = message.string()?;
+                let technique = message.string()?.to_owned();
                 let level = message.long()? as u32;
                 if message.param_valid() {
                     message.long()?;
                 }
                 self.last = None;
-                match self.load_model(context, &name, level) {
+                match self.load_model(context, &name, &technique, level) {
                     Ok((id, labels)) => {
                         self.children.push(id);
                         self.last = Some(id);
