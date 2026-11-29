@@ -68,6 +68,27 @@ fn static_instances_render_each_placement_and_can_be_hidden() -> Result<()> {
     assert!(changed(&two) > changed(&original) * 3 / 2);
     batch.set_native_instances(&gpu, &[])?;
     assert_eq!(capture(&mut batch)?, empty);
+
+    let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    texture.extend([255; 4]);
+    asset.textures[0] = storm_formats::texture::Texture::read(&texture)?;
+    let mut grass = ModelScene::grass(&gpu, format, &asset)?;
+    grass.set_native_model_matrix(Some(identity))?;
+    grass.set_ambient_light(Some([0, 204, 0]));
+    let mut blade = ModelInstance {
+        tint: [0.0, 0.0, 0.0, 1.0],
+        ..identity.into()
+    };
+    grass.set_native_instances(&gpu, &[blade])?;
+    let image = capture(&mut grass)?;
+    let green_pixels = image
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0] == 0 && pixel[1] >= 200 && pixel[2] == 0)
+        .count();
+    assert!(green_pixels > 100);
+    blade.tint[3] = 0.3;
+    grass.set_native_instances(&gpu, &[blade])?;
+    assert_eq!(capture(&mut grass)?, empty);
     Ok(())
 }
 

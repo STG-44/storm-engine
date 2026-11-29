@@ -60,6 +60,7 @@ use wgpu::util::DeviceExt;
 pub const MODEL_SHADER: &str = include_str!("model.wgsl");
 pub const MAX_CONFIGURED_SCENES: usize = 112;
 pub const MAX_MODEL_INSTANCES: usize = 400;
+pub const MAX_GRASS_INSTANCES: usize = 65_536;
 
 /// One static model placement and its texture-atlas rectangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,6 +68,7 @@ pub struct ModelInstance {
     pub matrix: [f32; 16],
     /// UV scale in X/Y followed by the X/Y offsets.
     pub uv: [f32; 4],
+    pub tint: [f32; 4],
 }
 
 impl From<[f32; 16]> for ModelInstance {
@@ -74,6 +76,7 @@ impl From<[f32; 16]> for ModelInstance {
         Self {
             matrix,
             uv: [1.0, 1.0, 0.0, 0.0],
+            tint: [1.0; 4],
         }
     }
 }
@@ -581,6 +584,7 @@ enum Material {
     Opaque,
     Menu,
     LocationWindows,
+    Grass,
 }
 
 pub struct ModelScene {
@@ -618,6 +622,7 @@ pub struct ModelScene {
 }
 
 struct InstanceBuffer {
+    capacity: usize,
     buffer: wgpu::Buffer,
     count: u32,
 }
@@ -627,6 +632,7 @@ struct InstanceBuffer {
 struct GpuInstance {
     matrix: [f32; 16],
     uv: [f32; 4],
+    tint: [f32; 4],
 }
 
 fn depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
@@ -773,11 +779,11 @@ fn model_camera_group(
 
 impl ModelScene {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
-        Self::with_material(gpu, format, asset, Material::Opaque, false)
+        Self::with_material(gpu, format, asset, Material::Opaque, 0)
     }
 
     pub fn menu(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
-        Self::with_material(gpu, format, asset, Material::Menu, false)
+        Self::with_material(gpu, format, asset, Material::Menu, 0)
     }
 
     pub fn location_windows(
@@ -785,7 +791,7 @@ impl ModelScene {
         format: wgpu::TextureFormat,
         asset: &ModelAsset,
     ) -> Result<Self> {
-        Self::with_material(gpu, format, asset, Material::LocationWindows, false)
+        Self::with_material(gpu, format, asset, Material::LocationWindows, 0)
     }
 
     pub fn instanced(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
@@ -795,7 +801,11 @@ impl ModelScene {
                 && mesh.dynamic.is_none()),
             "instanced models require static geometry"
         );
-        Self::with_material(gpu, format, asset, Material::Opaque, true)
+        Self::with_material(gpu, format, asset, Material::Opaque, MAX_MODEL_INSTANCES)
+    }
+
+    pub fn grass(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
+        Self::with_material(gpu, format, asset, Material::Grass, MAX_GRASS_INSTANCES)
     }
 
     fn with_material(
@@ -803,8 +813,9 @@ impl ModelScene {
         format: wgpu::TextureFormat,
         asset: &ModelAsset,
         material: Material,
-        instanced: bool,
+        instance_capacity: usize,
     ) -> Result<Self> {
+        let instanced = instance_capacity != 0;
         asset.ship_state.validate(&asset.ship)?;
         sail_damage::validate_holes(
             &asset.ship_state,
@@ -1054,7 +1065,14 @@ impl ModelScene {
         let mut textures = views
             .iter()
             .enumerate()
-            .map(|(index, view)| make_material(index, view, &mask_view))
+            .map(|(index, view)| {
+                let base = if material == Material::Grass {
+                    baked_views.get(&index).unwrap_or(view)
+                } else {
+                    view
+                };
+                make_material(index, base, &mask_view)
+            })
             .collect::<Vec<_>>();
         let mut layered_textures = std::collections::BTreeMap::new();
         for mesh in &asset.meshes {
@@ -1105,7 +1123,7 @@ impl ModelScene {
             attributes: &MODEL_ATTRIBUTES,
         })];
         if instanced {
-            const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
+            const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 10 => Float32x4];
             vertex_buffers.push(Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<GpuInstance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
@@ -1117,10 +1135,10 @@ impl ModelScene {
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(if instanced {
-                    "instanced_vertex"
-                } else {
-                    "vertex_main"
+                entry_point: Some(match material {
+                    Material::Grass => "grass_vertex",
+                    _ if instanced => "instanced_vertex",
+                    _ => "vertex_main",
                 }),
                 compilation_options: Default::default(),
                 buffers: &vertex_buffers,
@@ -1142,6 +1160,7 @@ impl ModelScene {
                     Material::Opaque => "fragment_main",
                     Material::Menu => "menu_fragment",
                     Material::LocationWindows => "location_windows_fragment",
+                    Material::Grass => "grass_fragment",
                 }),
                 compilation_options: Default::default(),
                 targets: std::slice::from_ref(&target),
@@ -1285,9 +1304,10 @@ impl ModelScene {
             pose_bytes,
             pipeline,
             instances: instanced.then(|| InstanceBuffer {
+                capacity: instance_capacity,
                 buffer: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Native model instance matrices"),
-                    size: (std::mem::size_of::<GpuInstance>() * MAX_MODEL_INSTANCES) as u64,
+                    size: (std::mem::size_of::<GpuInstance>() * instance_capacity) as u64,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
@@ -1326,19 +1346,24 @@ impl ModelScene {
             .as_mut()
             .context("expected instanced model scene")?;
         ensure!(
-            placements.len() <= MAX_MODEL_INSTANCES,
+            placements.len() <= instances.capacity,
             "native model instance budget"
         );
         let transforms = placements
             .iter()
             .map(|placement| {
                 ensure!(
-                    placement.uv.iter().all(|value| value.is_finite()),
-                    "nonfinite instance atlas rectangle"
+                    placement
+                        .uv
+                        .iter()
+                        .chain(&placement.tint)
+                        .all(|value| value.is_finite()),
+                    "nonfinite instance atlas rectangle or tint"
                 );
                 Ok(GpuInstance {
                     matrix: native_model_matrix(placement.matrix)?.to_cols_array(),
                     uv: placement.uv,
+                    tint: placement.tint,
                 })
             })
             .collect::<Result<Vec<_>>>()?;

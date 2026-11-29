@@ -143,11 +143,68 @@ impl Engine {
         }
         Ok(())
     }
+    fn execute_grass(&mut self, id: EntityId) -> Result<()> {
+        let Some(grass) = self.host.grass.clone() else {
+            return Ok(());
+        };
+        let Some(mut settings) = grass.conditions(id) else {
+            return Ok(());
+        };
+        if settings.lights.is_none() {
+            settings.lights = Some(
+                self.grass_event("GOpt_isGrassLightsOn")?
+                    .and_then(|value| value.integer().ok())
+                    .unwrap_or(1)
+                    == 1,
+            );
+        }
+        settings.quality = self
+            .grass_event("GOpt_GetGrassQuality")?
+            .and_then(|value| value.integer().ok())
+            .unwrap_or(0)
+            .clamp(0, 3) as usize;
+        if settings.quality < 3 {
+            let wind = self
+                .host
+                .weather
+                .as_ref()
+                .and_then(|weather| weather.wind());
+            let scalar = |value| match value {
+                Value::Float(value) if value.is_finite() => Some(value),
+                Value::Int(value) => Some(value as f32),
+                _ => None,
+            };
+            settings.wind_angle = self
+                .grass_event("EWhr_GetWindAngle")?
+                .and_then(scalar)
+                .or_else(|| wind.map(|(angle, _)| angle));
+            settings.wind_speed = self
+                .grass_event("EWhr_GetWindSpeed")?
+                .and_then(scalar)
+                .or_else(|| wind.map(|(_, speed)| speed));
+        }
+        grass.set_conditions(id, settings);
+        Ok(())
+    }
+
+    fn grass_event(&mut self, event: &str) -> Result<Option<Value>> {
+        self.runtime
+            .emit(
+                event,
+                &mut Message::new("", vec![])?,
+                &mut self.host,
+                self.limits,
+            )?
+            .map(|value| value.resolved())
+            .transpose()
+    }
+
     fn execute_entities(&mut self, delta_ms: u32) -> Result<()> {
         if let Some(animals) = &self.host.animals {
             animals.update_view(&self.host);
         }
         for id in self.host.entities.layer_ids(LayerType::Execute) {
+            self.execute_grass(id)?;
             self.execute_land(id)?;
             if let Some(cameras) = &self.host.location_cameras
                 && self.host.entities.is_valid(id)
@@ -448,6 +505,14 @@ impl Engine {
     ) -> Result<()> {
         if let Some(animals) = &self.host.animals {
             animals.update_view(&self.host);
+        }
+        if let Some(grass) = &self.host.grass
+            && let Some((position, _)) = self
+                .host
+                .authored_camera()
+                .and_then(|camera| camera.native_pose())
+        {
+            grass.set_camera(position);
         }
         let astronomy = self.host.entities.first_id("Astronomy");
         let mut astronomy_realized = false;

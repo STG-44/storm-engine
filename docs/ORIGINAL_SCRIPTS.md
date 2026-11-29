@@ -588,8 +588,17 @@ materials retain both GM texture coordinate sets and read the matching
 per-vertex COL colors. The two stages multiply the encoded texture and
 diffuse channels in the original order. The configured game gives its
 reload and guide-setup handlers the loading instruction budget. The
-unchanged replay reaches `FortFrance_town` and proceeds as far as the
-location's request to load the `Martinique_grass.grs` patch.
+unchanged replay reaches `FortFrance_town`, processes the
+`Martinique_grass.grs` patch, and then reaches the fountain's texture
+animation message. The city's geometry, collision locators, and
+baked lighting are available at this point.
+
+The native grass entity reads the original packed GRS minimap and
+blade records, including the four density levels. It uses the
+original texture atlas and angle table, the script's grass quality
+and wind settings, and distance-based fading. Wind and nearby
+character positions bend the instanced blades. Footstep audio
+and matching the original grass fog still remain.
 
 `My_Campus` includes the gun deck in its original `camp_deck.gm` mesh.
 Its separate `camp_deck_w.gm` window model uses `LocationWindows`, which

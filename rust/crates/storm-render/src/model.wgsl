@@ -44,6 +44,22 @@ struct Output {
     return model_vertex(position, normal, uv * atlas.xy + atlas.zw, uv1, color, mat4x4(vx, vy, vz, translation) * object.matrix);
 }
 
+@vertex fn grass_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(4) vx: vec4<f32>,
+    @location(5) vy: vec4<f32>,
+    @location(6) vz: vec4<f32>,
+    @location(7) translation: vec4<f32>,
+    @location(8) atlas: vec4<f32>,
+    @location(10) tint: vec4<f32>,
+) -> Output {
+    let rgb = vec3u(object.ambient >> 16u, object.ambient >> 8u, object.ambient) & vec3u(255u);
+    let color = vec4(vec3f(rgb) / 255.0 + tint.rgb * position.y, tint.a);
+    return model_vertex(position, normal, uv * atlas.xy + atlas.zw, vec2f(0.0), color, mat4x4(vx, vy, vz, translation) * object.matrix);
+}
+
 fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, uv1:vec2<f32>, color:vec4<f32>, matrix:mat4x4<f32>) -> Output {
     var output: Output;
     let world_position = matrix * vec4(position, 1.0);
@@ -136,6 +152,15 @@ fn model_color(input: Output, base: vec3<f32>) -> vec3<f32> {
 @fragment fn location_windows_fragment(input: Output) -> @location(0) vec4<f32> {
     let texel = textureSample(surface, surface_sampler, input.uv);
     return vec4(model_color(input, texel.rgb), texel.a);
+}
+
+@fragment fn grass_fragment(input: Output) -> @location(0) vec4<f32> {
+    let texel = textureSample(surface, surface_sampler, input.uv);
+    let coverage = texel.a * input.color.a;
+    if coverage <= 80.0 / 255.0 {
+        discard;
+    }
+    return vec4(decode_srgb(saturate(texel.rgb * input.color.rgb)), coverage);
 }
 
 @fragment fn particle_fragment(input: Output) -> @location(0) vec4<f32> {

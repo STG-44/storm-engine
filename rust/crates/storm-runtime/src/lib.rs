@@ -13,6 +13,7 @@ mod controls;
 mod filesystem;
 mod flag;
 mod frame;
+mod grass;
 mod host;
 pub mod interface;
 mod lightning;

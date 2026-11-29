@@ -134,7 +134,12 @@ impl ModelScenes {
             );
             if let Some(matrices) = &draw.instances {
                 ensure!(
-                    matrices.len() <= storm_render::model::MAX_MODEL_INSTANCES,
+                    matrices.len()
+                        <= if matches!(draw.part, DrawPart::Grass(_)) {
+                            storm_render::model::MAX_GRASS_INSTANCES
+                        } else {
+                            storm_render::model::MAX_MODEL_INSTANCES
+                        },
                     "native model instance budget"
                 );
                 for placement in matrices.iter() {
@@ -150,7 +155,9 @@ impl ModelScenes {
         // scenes. Device loss/OOM are outside this checked setup boundary.
         for draw in draws {
             if !self.owners.iter().any(|owner| owner.matches(draw)) {
-                let mut scene = if draw.instances.is_some() {
+                let mut scene = if matches!(draw.part, DrawPart::Grass(_)) {
+                    ModelScene::grass(gpu, self.format, &draw.asset)?
+                } else if draw.instances.is_some() {
                     ModelScene::instanced(gpu, self.format, &draw.asset)?
                 } else if matches!(draw.part, DrawPart::MenuItem(..)) {
                     ModelScene::menu(gpu, self.format, &draw.asset)?
@@ -201,9 +208,10 @@ impl ModelScenes {
         for (key, (owner, scene)) in previous {
             // The underlying model can stay live after its SAIL group is retired.
             let keep = match owner.part {
-                DrawPart::Body | DrawPart::Character | DrawPart::LocationWindows => {
-                    live.contains(&owner.id)
-                }
+                DrawPart::Body
+                | DrawPart::Character
+                | DrawPart::LocationWindows
+                | DrawPart::Grass(_) => live.contains(&owner.id),
                 DrawPart::MenuItem(..) => owner.asset.strong_count() > 0,
                 _ => false,
             };

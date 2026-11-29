@@ -242,6 +242,7 @@ impl Butterfly {
                 1.0,
             ],
             uv: self.uv,
+            tint: [1.0; 4],
         }
     }
 }

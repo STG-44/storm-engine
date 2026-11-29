@@ -165,6 +165,7 @@ impl Startup {
         crate::character_animation::CharacterAnimations::register(&mut host, game.clone())?;
         crate::character::Characters::register(&mut host, game.clone())?;
         crate::character_groups::register(&mut host)?;
+        crate::grass::Grass::register(&mut host, game.clone())?;
         crate::location_camera::Cameras::register(&mut host, game)?;
         storm_script::Host::world(&host).use_game_limits();
         let language = crate::script_libraries::interface::LanguageService::new(game.clone());

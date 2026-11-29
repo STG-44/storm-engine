@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityMessage,
-    LayerType, Message, ScriptScalar,
+    LayerType, Message, ScriptScalar, Value,
 };
 use storm_formats::{
     geometry::{Geometry, Label},
@@ -43,6 +43,7 @@ const ADD_MODEL: i32 = 30100;
 const GET_MODEL: i32 = 30101;
 const SET_MODEL_LOCATOR: i32 = 30110;
 const CHARACTER_PATCH: i32 = 30120;
+const GRASS_PATCH: i32 = 30123;
 const GROUP_RADIUS: i32 = 30125;
 const LOCATOR_RADIUS: i32 = 30126;
 const LOCATOR_EXISTS: i32 = 30127;
@@ -67,6 +68,7 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
             game: game.clone(),
             models: models.clone(),
             children: Vec::new(),
+            grass: None,
             last: None,
             groups: Vec::new(),
             model_path: String::new(),
@@ -96,6 +98,7 @@ struct Location {
     game: GameDirectory,
     models: Option<Models>,
     children: Vec<EntityId>,
+    grass: Option<EntityId>,
     last: Option<EntityId>,
     groups: Vec<Group>,
     model_path: String,
@@ -163,6 +166,50 @@ impl Location {
             self.collisions.add(self.id, id, collision);
         }
         Ok((id, geometry.labels))
+    }
+
+    fn load_grass(
+        &mut self,
+        context: &mut EntityMessage<'_>,
+        name: &str,
+        texture: &str,
+    ) -> Result<bool> {
+        if let Some(previous) = self.grass.take() {
+            context.manager.erase(previous);
+        }
+        if name.is_empty() {
+            return Ok(true);
+        }
+        let id = context.manager.create("Grass", context.store, None)?;
+        let result = (|| -> Result<bool> {
+            if !texture.is_empty() {
+                let mut message = Message::new(
+                    "ls",
+                    vec![
+                        Value::Long(crate::grass::TEXTURE),
+                        Value::String(texture.into()),
+                    ],
+                )?;
+                context
+                    .manager
+                    .send_message_with_attributes(id, &mut message, context.store)?;
+            }
+            let path = format!("RESOURCE/models/{}{name}.grs", self.model_path);
+            let mut message = Message::new(
+                "ls",
+                vec![Value::Long(crate::grass::LOAD), Value::String(path)],
+            )?;
+            Ok(context
+                .manager
+                .send_message_with_attributes(id, &mut message, context.store)?
+                != 0)
+        })();
+        if matches!(result, Ok(true)) {
+            self.grass = Some(id);
+        } else {
+            context.manager.erase(id);
+        }
+        result
     }
 
     fn add_labels(&mut self, labels: Vec<Label>) {
@@ -245,7 +292,7 @@ impl Entity for Location {
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
         self.collisions.remove(self.id);
         self.navigation.0.borrow_mut().remove(&self.id.raw());
-        for id in self.children.drain(..) {
+        for id in self.children.drain(..).chain(self.grass.take()) {
             context.manager.erase(id);
         }
         Ok(())
@@ -321,6 +368,11 @@ impl Entity for Location {
                 self.assets()?.set_matrix(id, matrix)?;
                 self.collisions.place(self.id, id, matrix)?;
                 true
+            }
+            GRASS_PATCH => {
+                let name = message.string()?.to_owned();
+                let texture = message.string()?;
+                self.load_grass(context, &name, texture)?
             }
             CHARACTER_PATCH => {
                 let name = message.string()?;
@@ -402,6 +454,21 @@ impl Entity for Location {
                             output.set(ScriptScalar::Float(value))?;
                         }
                         true
+                    }
+                    "setgrassparams" => {
+                        if let Some(id) = self.grass {
+                            let mut values = vec![Value::Long(crate::grass::PARAMS)];
+                            for _ in 0..6 {
+                                values.push(Value::Float(message.float()?));
+                            }
+                            let mut params = Message::new("lffffff", values)?;
+                            context.manager.send_message_with_attributes(
+                                id,
+                                &mut params,
+                                context.store,
+                            )?;
+                        }
+                        false
                     }
                     name => bail!("unsupported location command {name}"),
                 }

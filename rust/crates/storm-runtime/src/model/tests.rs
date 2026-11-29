@@ -1530,6 +1530,86 @@ fn location_techniques_change_the_pixels_of_an_existing_model() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn location_grass_reads_blades_obeys_quality_and_retires_its_draw() -> Result<()> {
+    let files = fixture()?;
+    let resource = files.0.join("RESOURCE");
+    let atlas = resource.join("Textures/Grass");
+    std::fs::create_dir_all(&atlas)?;
+    let mut tex = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    tex.extend([0, 255, 0, 255]);
+    std::fs::write(atlas.join("grass.tga.tx"), tex)?;
+    let mut patch = b"Grss1.00".to_vec();
+    for value in [1u32, 1, 0, 0, 2, 0, 2, 1, 1, 1, 0, 0] {
+        patch.extend(value.to_le_bytes());
+    }
+    patch.extend([8, 16, 0xf8, 0x42, 0, 0, 0, 0]);
+    patch.extend([24, 16, 0x8f, 0xc2, 0, 0, 0, 0]);
+    std::fs::write(resource.join("MODELS/patch.grs"), &patch)?;
+    let decoded = storm_formats::grass::GrassPatch::read(&patch)?;
+    assert_eq!(decoded.blades[0].position, [0.25, 0.0, 0.5]);
+    assert!(storm_formats::grass::GrassPatch::read(&patch[..patch.len() - 1]).is_err());
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc;
+        int quality;
+        #event_handler("GOpt_GetGrassQuality", "GrassQuality");
+        #event_handler("EWhr_GetWindAngle", "Angle");
+        #event_handler("EWhr_GetWindSpeed", "Speed");
+        #event_handler("lower", "Lower");
+        #event_handler("hide", "Hide");
+        #event_handler("clear", "Clear");
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"lss",30123,"patch","");
+            SendMessage(loc,"lsffffff",30155,"SetGrassParams",1.0,1.0,0.5,10.0,50.0,0.0);
+        }
+        int GrassQuality() { return quality; }
+        float Angle() { return 1.0; }
+        float Speed() { return 8.0; }
+        void Lower() { quality = 2; }
+        void Hide() { quality = 3; }
+        void Clear() { SendMessage(loc,"lss",30123,"",""); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(16)?;
+    let draws = models.take_draws()?;
+    let [grass] = &draws[..] else {
+        anyhow::bail!("missing grass draw")
+    };
+    assert_eq!(grass.part, DrawPart::Grass(0));
+    let full = grass.instances.as_ref().context("grass placement")?;
+    assert_eq!(full.len(), 2);
+    assert_eq!(full[0].uv, [0.245, -0.245, 0.0, 0.25]);
+    assert_eq!(&full[0].matrix[12..15], &[0.25, 0.0, 0.5]);
+
+    engine.emit_event("lower", &mut Message::new("", vec![])?)?;
+    engine.frame(200)?;
+    let lower = models.take_draws()?;
+    let reduced = lower[0]
+        .instances
+        .as_ref()
+        .context("lower-density grass draw")?;
+    assert_eq!(reduced.len(), 1);
+    assert_ne!(reduced[0].matrix[4..7], full[0].matrix[4..7]);
+    engine.emit_event("hide", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert!(models.take_draws()?.is_empty());
+    engine.emit_event("clear", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert!(engine.host.entities.first_id("Grass").is_none());
+    assert!(models.live_ids()?.is_empty());
+    Ok(())
+}
+
 fn layered_location_fixture() -> Result<Files> {
     let files = fixture()?;
     let resource = files.0.join("RESOURCE");

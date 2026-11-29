@@ -29,6 +29,7 @@ pub enum DrawPart {
     Body,
     Character,
     LocationWindows,
+    Grass(u8),
     MenuItem(u8, bool),
     Sails,
     Ropes,
