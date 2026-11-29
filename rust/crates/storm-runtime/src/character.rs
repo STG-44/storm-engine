@@ -239,6 +239,46 @@ impl Actor {
         }
     }
 
+    fn dialog_character(&self, context: &EntityMessage<'_>) -> u32 {
+        if self.fighting || !self.published {
+            return u32::MAX;
+        }
+        let (sin, cos) = self.pose.angle.sin_cos();
+        let field_of_view = 15.0_f32.to_radians().cos();
+        let characters = self.characters.0.borrow();
+        characters
+            .iter()
+            .filter_map(|(&raw, view)| {
+                let id = EntityId::from_raw(raw);
+                if id == self.id
+                    || view.location != self.location
+                    || view.fighting
+                    || !context.manager.is_valid(id)
+                {
+                    return None;
+                }
+                let [dx, dy, dz] =
+                    std::array::from_fn(|axis| view.pose.position[axis] - self.pose.position[axis]);
+                let distance = dx.hypot(dz);
+                let mid_y = 0.9 - dy;
+                if distance == 0.0
+                    || distance > 3.0
+                    || mid_y.abs() > 2.0
+                    || mid_y < -distance
+                    || mid_y > 1.8 + distance
+                {
+                    return None;
+                }
+                let facing = (dx * sin + dz * cos) / distance;
+                (facing >= field_of_view).then_some((distance / facing, id))
+            })
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .and_then(|(_, id)| context.manager.attribute_root(id))
+            .map_or(u32::MAX, |root| {
+                context.store.as_dword(root, Some("index"), u32::MAX)
+            })
+    }
+
     fn models(&self) -> Result<&Models> {
         self.models
             .as_ref()
@@ -728,6 +768,7 @@ impl Entity for Actor {
                 }
                 "setfightmode" => self.set_fight_mode(message.long()? != 0),
                 "isfightmode" | "checkfightmode" => self.fighting,
+                "finddialogcharacter" => return Ok(u64::from(self.dialog_character(context))),
                 "indialog" => {
                     self.in_dialog = message.long()? != 0;
                     self.publish_view();

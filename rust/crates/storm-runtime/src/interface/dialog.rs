@@ -1,5 +1,5 @@
 //! XINTERFACE dialog activation and original script-owned dynamic strings.
-mod nodes;
+pub(super) mod nodes;
 use super::{InterfaceScreen, Shared, load_texture};
 use crate::{
     ScriptEncoding,
@@ -186,12 +186,12 @@ impl Dialog {
     }
 }
 
-fn color(native: i32) -> [u8; 4] {
+pub(super) fn color(native: i32) -> [u8; 4] {
     let [a, r, g, b] = native.to_be_bytes();
     [r, g, b, a]
 }
 
-fn decode(bytes: &[u8]) -> Result<String> {
+pub(super) fn decode(bytes: &[u8]) -> Result<String> {
     ScriptEncoding::Utf8
         .decode(bytes)
         .or_else(|_| ScriptEncoding::Windows1251.decode(bytes))
@@ -215,7 +215,7 @@ fn records<'a>(text: &'a str, section: &str) -> impl Iterator<Item = (&'a str, &
         })
 }
 
-fn load_font(shared: &Shared, name: &str) -> Result<Option<Rc<BitmapFont>>> {
+pub(super) fn load_font(shared: &Shared, name: &str) -> Result<Option<Rc<BitmapFont>>> {
     let key = name.to_ascii_lowercase();
     if let Some(font) = shared
         .fonts

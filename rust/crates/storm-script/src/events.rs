@@ -1,6 +1,6 @@
 //! Bounded immediate/nested handlers and frame-driven posted events.
 mod queue;
-use crate::{CompileLimits, Execution, Host, Limits, Program, Type, Value, spend};
+use crate::{CompileLimits, Execution, Host, Limits, Program, Type, Value, World, spend};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use storm_core::Message;
@@ -556,7 +556,7 @@ impl Program {
                     if arguments.len() == 1 {
                         self.dispatch(event, execution, depth + 1)?;
                     } else {
-                        let message = make_message(&arguments[1..])?;
+                        let message = make_message(&arguments[1..], &execution.world)?;
                         self.dispatch_message(event, Some(message), execution, depth + 1)?;
                     }
                 } else {
@@ -566,7 +566,7 @@ impl Program {
                     };
                     // Original ignores a third argument unless there are >=4.
                     let message = if arguments.len() >= 4 {
-                        Some(make_message(&arguments[2..])?)
+                        Some(make_message(&arguments[2..], &execution.world)?)
                     } else {
                         None
                     };
@@ -616,51 +616,18 @@ impl Program {
     }
 }
 
-fn make_message(arguments: &[Value]) -> Result<Message> {
-    use storm_core::Value as Field;
+fn make_message(arguments: &[Value], world: &World) -> Result<Message> {
     let format = arguments[0].resolved()?;
     let format = format.text()?;
     ensure!(
-        format.len() <= 128 && format.bytes().all(|b| b"lfs".contains(&b)),
+        format.len() <= 128 && format.bytes().all(|b| b"lfsai".contains(&b)),
         "unsupported event format or field budget"
     );
     ensure!(
         arguments.len() > format.len(),
         "missing event message fields"
     );
-    let mut fields = Vec::with_capacity(format.len());
-    for (code, value) in format.bytes().zip(&arguments[1..]) {
-        fields.push(match code {
-            b'l' => {
-                let Value::Int(n) = value.resolved()? else {
-                    anyhow::bail!("event l field requires int");
-                };
-                Field::Long(n)
-            }
-            b'f' => {
-                let resolved = value.resolved()?;
-                let number = match resolved {
-                    Value::Float(n) => n,
-                    Value::Int(n) => {
-                        if let Value::Reference(reference) = value {
-                            reference.convert(Type::Float)?;
-                        }
-                        n as f32
-                    }
-                    _ => anyhow::bail!("event f field requires float or int"),
-                };
-                Field::Float(number)
-            }
-            b's' => {
-                let Value::String(s) = value else {
-                    anyhow::bail!("event s field requires a direct string value");
-                };
-                Field::String(s.clone())
-            }
-            _ => unreachable!(),
-        });
-    }
-    Message::new(format, fields)
+    Ok(crate::entity_api::messages::make(arguments, world)?.message)
 }
 
 #[cfg(test)]

@@ -562,9 +562,29 @@ swimming height adjustment remain pending.
 
 The script VM evaluates statements between switch guards when the
 preceding cases miss, and `Sqr` preserves the input's integer or float
-type. The unchanged new-game replay finishes the cabin entry, loads
-Gérard, and runs the first dialog's scripted camera setup. The next
-unported class at the location-load event is `battle_land_interface`.
+type. Script-generated events can carry the same attribute and entity
+fields as native event producers.
+
+`battle_land_interface` reads the original sign and command attributes,
+draws portraits and status bars from the authored textures, and invokes
+the original command callbacks. `ActivePerkShower` uses the script's atlas
+and icon updates. The native `DIALOG` entity draws paged speech and
+responses from `dialog.ini`, writes the selected node back to the script,
+and releases the dialogue time scale on close. Voice playback and
+editable dialogue responses remain pending.
+
+The unchanged new-game replay enters the opening ship compartment
+(`My_Campus`) and goes through all six visible nodes of Gérard's first
+conversation with the original Return binding. The last response
+starts the scripted transition to `FortFrance_town`; unloading currently
+reaches `CharactersGroups.ClearAllTargets`, which still needs character
+targeting support.
+
+`My_Campus` includes the gun deck in its original `camp_deck.gm` mesh.
+Its separate `camp_deck_w.gm` window model uses `LocationWindows`, which
+blends the authored texture alpha with depth testing and no depth writes.
+The location's boarding setup skips loading the outside sea and weather
+and sets the background color to black.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

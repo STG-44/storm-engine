@@ -4,14 +4,14 @@ use crate::{Type, Value, World};
 use anyhow::{Result, bail, ensure};
 use storm_core::{Message, Value as Field};
 
-pub(super) struct Prepared {
+pub(crate) struct Prepared {
     pub message: Message,
     // Keep by-value stack cells alive until native dispatch returns. Captured
     // ref targets stay weak and follow their own local/global/array lifetimes.
     _arguments: NativeArguments,
 }
 
-pub(super) fn make(arguments: &[Value], world: &World) -> Result<Prepared> {
+pub(crate) fn make(arguments: &[Value], world: &World) -> Result<Prepared> {
     let format = arguments[0].resolved()?;
     let format = format.text()?;
     ensure!(

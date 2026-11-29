@@ -1,6 +1,6 @@
 use crate::{ControlInput, NativeHost};
 use anyhow::{Result, ensure};
-use storm_core::{LayerType, Message, Stage, Value as MessageValue};
+use storm_core::{EntityId, LayerType, Message, Stage, Value as MessageValue};
 use storm_render::Frame;
 use storm_script::{Limits, Runtime, Value};
 
@@ -148,6 +148,7 @@ impl Engine {
             animals.update_view(&self.host);
         }
         for id in self.host.entities.layer_ids(LayerType::Execute) {
+            self.execute_land(id)?;
             if let Some(cameras) = &self.host.location_cameras
                 && self.host.entities.is_valid(id)
                 && let Some((position, angles)) = cameras.execute(id, &self.host, delta_ms)?
@@ -298,6 +299,93 @@ impl Engine {
         }
         Ok(())
     }
+
+    fn execute_land(&mut self, id: EntityId) -> Result<()> {
+        use crate::interface::land::{ABILITY_ICONS, Action, COMMAND_SELECT};
+        let Some(interfaces) = self
+            .host
+            .interfaces
+            .clone()
+            .filter(|interface| self.host.entities.is_valid(id) && interface.owns_land(id))
+        else {
+            return Ok(());
+        };
+        let world = storm_script::Host::world(&self.host);
+        let action =
+            world.update(|store| interfaces.land_control(id, store, &self.host.controls))?;
+        match action {
+            Some(Action::Refresh { character, mode }) => {
+                for (enabled, event) in [
+                    (mode & COMMAND_SELECT != 0, "BI_SetPossibleCommands"),
+                    (mode & ABILITY_ICONS != 0, "evntSetUsingAbility"),
+                ] {
+                    if enabled {
+                        let mut payload = Message::new("l", vec![MessageValue::Long(character)])?;
+                        self.runtime
+                            .emit(event, &mut payload, &mut self.host, self.limits)?;
+                    }
+                }
+                world.read(|store| interfaces.land_refresh(id, store))?;
+            }
+            Some(Action::Select {
+                name,
+                target,
+                locator,
+                has_options,
+            }) => {
+                let mut mode = 0;
+                if has_options {
+                    let mut payload = Message::new("s", vec![MessageValue::String(name.clone())])?;
+                    if let Some(value) = self.runtime.emit(
+                        "BI_CommandEndChecking",
+                        &mut payload,
+                        &mut self.host,
+                        self.limits,
+                    )? {
+                        mode = value.resolved()?.integer()?;
+                    }
+                }
+                self.land_command_sound("activate")?;
+                if mode <= 0 {
+                    let character = world
+                        .read(|store| interfaces.land_character(id, store))?
+                        .unwrap_or(-1);
+                    let mut payload = Message::new(
+                        "lsls",
+                        vec![
+                            MessageValue::Long(character),
+                            MessageValue::String(name),
+                            MessageValue::Long(target),
+                            MessageValue::String(locator),
+                        ],
+                    )?;
+                    self.runtime.emit(
+                        "BI_LaunchCommand",
+                        &mut payload,
+                        &mut self.host,
+                        self.limits,
+                    )?;
+                }
+                if mode >= 0 && self.host.entities.is_valid(id) {
+                    world.update(|store| interfaces.land_complete(id, store, mode))?;
+                }
+            }
+            Some(Action::Sound(name)) => self.land_command_sound(name)?,
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn land_command_sound(&mut self, name: &str) -> Result<()> {
+        let mut payload = Message::new("s", vec![MessageValue::String(name.into())])?;
+        self.runtime.emit(
+            "evntBattleCommandSound",
+            &mut payload,
+            &mut self.host,
+            self.limits,
+        )?;
+        Ok(())
+    }
     fn execute_dialog(&mut self, id: storm_core::EntityId, delta_ms: u32) -> Result<()> {
         let Some(interfaces) = self
             .host
@@ -340,6 +428,7 @@ impl Engine {
     fn realize_entities(
         &mut self,
         delta_ms: u32,
+        real_delta_ms: u32,
         screenshot: &mut ScreenshotSource<'_>,
     ) -> Result<()> {
         if let Some(animals) = &self.host.animals {
@@ -360,6 +449,27 @@ impl Engine {
             {
                 storm_script::Host::world(&self.host)
                     .read(|store| interfaces.realize_dialog(id, store, delta_ms))?;
+            }
+            if self.host.entities.is_valid(id)
+                && let Some(interfaces) = &self.host.interfaces
+                && interfaces.owns_land(id)
+            {
+                storm_script::Host::world(&self.host)
+                    .read(|store| interfaces.realize_land(id, store, delta_ms))??;
+            }
+            if let Some(interfaces) = self.host.interfaces.clone().filter(|interfaces| {
+                self.host.entities.is_valid(id) && interfaces.owns_conversation(id)
+            }) {
+                let world = storm_script::Host::world(&self.host);
+                let event = world.update(|store| {
+                    interfaces.conversation_control(id, store, &self.host.controls, real_delta_ms)
+                })?;
+                if let Some(event) = event {
+                    self.event(event)?;
+                }
+                if self.host.entities.is_valid(id) {
+                    world.read(|store| interfaces.realize_conversation(id, store))??;
+                }
             }
             if let Some((fog, celestial)) = self
                 .host
@@ -568,7 +678,7 @@ impl Engine {
         self.execute_entities(delta_ms)?;
         self.services(Section::Execute, false, &mut context)?;
         self.services(Section::Realize, true, &mut context)?;
-        self.realize_entities(delta_ms, screenshot)?;
+        self.realize_entities(delta_ms, real_delta_ms, screenshot)?;
         self.services(Section::Realize, false, &mut context)?;
         self.process_controls(real_delta_ms)?;
         self.host.entities.new_lifecycle()?;

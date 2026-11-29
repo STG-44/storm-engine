@@ -1,9 +1,12 @@
 //! XINTERFACE startup state, including its original script callbacks.
+mod conversation;
 mod dialog;
 mod fader;
 mod info;
+pub(crate) mod land;
 mod log;
 mod options;
+mod perks;
 mod progress;
 mod quest_text;
 mod screenshot;
@@ -80,6 +83,8 @@ struct Shared {
     pointer: Cell<Option<[f64; 2]>>,
     states: RefCell<BTreeMap<u64, InterfaceState>>,
     logs: RefCell<BTreeMap<u64, LogAndActionsState>>,
+    land: RefCell<BTreeMap<u64, land::Land>>,
+    conversations: RefCell<BTreeMap<u64, conversation::Session>>,
     timers: RefCell<BTreeMap<u64, BattleTimerState>>,
     screenshots: RefCell<screenshot::Screenshots>,
     loading_draw: RefCell<Option<Rc<LoadingPictures>>>,
@@ -123,6 +128,8 @@ impl Interfaces {
             pointer: Cell::new(None),
             states: RefCell::default(),
             logs: RefCell::default(),
+            land: RefCell::default(),
+            conversations: RefCell::default(),
             timers: RefCell::default(),
             screenshots: RefCell::default(),
             loading_draw: RefCell::default(),
@@ -144,6 +151,19 @@ impl Interfaces {
         let shared = interfaces.0.clone();
         host.entities.register_class("ILogAndActions", move || {
             Ok(Box::new(log::LogActor::new(shared.clone())))
+        })?;
+        let shared = interfaces.0.clone();
+        host.entities
+            .register_class("battle_land_interface", move || {
+                Ok(Box::new(land::Actor::new(shared.clone())))
+            })?;
+        let shared = interfaces.0.clone();
+        host.entities.register_class("dialog", move || {
+            Ok(Box::new(conversation::Actor::new(shared.clone())))
+        })?;
+        let shared = interfaces.0.clone();
+        host.entities.register_class("ActivePerkShower", move || {
+            Ok(Box::new(perks::Actor::new(shared.clone())))
         })?;
         let shared = interfaces.0.clone();
         host.entities.register_class("BITimer", move || {

@@ -1961,6 +1961,183 @@ fn configured_battle_timer_expires_in_realize_and_can_restart_or_cancel() -> Res
 }
 
 #[test]
+fn land_interface_draws_authored_signs_and_dispatches_a_confirmed_command() -> Result<()> {
+    use storm_render::interface_text::InterfaceDraw::Picture;
+    let temp = Temporary::new()?;
+    let textures = temp.0.join("RESOURCE/Textures");
+    std::fs::create_dir_all(&textures)?;
+    let mut tx = [0u32, 8, 8, 1, 21, 256].map(u32::to_le_bytes).concat();
+    tx.extend([255; 256]);
+    std::fs::write(textures.join("atlas.tga.tx"), tx)?;
+    std::fs::write(temp.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        temp.0.join("main.c"),
+        r#"
+        object land, perks;
+        #event_handler("BI_SetPossibleCommands", "Available");
+        #event_handler("BI_CommandEndChecking", "Check");
+        #event_handler("BI_LaunchCommand", "Launch");
+        #event_handler("Hide", "Hide");
+        void Main() {
+            land.data.icons.id0.chrindex = 29;
+            land.data.icons.id0.texture = "atlas.tga";
+            land.data.icons.id0.health = 0.5;
+            land.ManSign.iconoffset1 = "40,40";
+            land.ManSign.manhpiconsize = "16,20";
+            land.ManSign.manstatetexturename = "atlas.tga";
+            land.ManSign.manenergyiconsize = "0,0";
+            land.CommandTextures.list.t0.name = "atlas.tga";
+            land.CommandTextures.list.t0.xsize = 4;
+            land.CommandTextures.list.t0.ysize = 2;
+            land.Commands.Walk.event = "Walk";
+            land.Commands.Walk.picNum = 1;
+            land.Commands.Walk.selPicNum = 5;
+            land.Commands.Walk.texNum = 0;
+            land.CommandList.CommandIconLeft = 80;
+            CreateEntity(&land,"battle_land_interface");
+            LayerAddObject(0,&land,0);
+            LayerAddObject(1,&land,0);
+            MapControl(CreateControl("LICommandsActivate"),65);
+            MapControl(CreateControl("BICommandsConfirm"),13);
+
+            perks.Textures.t0.file = "atlas.tga";
+            perks.Textures.t0.horz = 4;
+            perks.Textures.t0.vert = 2;
+            perks.ShowParam.PosRect.right = 624;
+            CreateEntity(&perks,"ActivePerkShower");
+            LayerAddObject(1,&perks,0);
+            perks.PerkList.list.Perk.texture = 0;
+            perks.PerkList.list.Perk.pic_idx = 7;
+            aref icon;
+            MakeARef(icon,perks.PerkList.list.Perk);
+            SendMessage(&perks,"lsa",47000,"add",icon);
+        }
+        void Available() {
+            Trace("available " + GetEventData());
+            land.Commands.Walk.enable = true;
+        }
+        int Check() { Trace("check " + GetEventData()); return 0; }
+        void Launch() {
+            int actor = GetEventData();
+            string command = GetEventData();
+            Trace("launch " + actor + " " + command);
+        }
+        void Hide() {
+            SendMessage(&land,"ll",46102,0);
+            aref icon;
+            MakeARef(icon,perks.PerkList.list.Perk);
+            SendMessage(&perks,"lsa",47000,"del",icon);
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&temp.0)?;
+    let trace = Trace::default();
+    let mut engine = Startup::load(&game)?.engine(&game, ScriptEncoding::Utf8, host(&trace)?)?;
+    engine.host.set_interface_window(640, 480);
+    engine.frame(16)?;
+    let draws = engine.host.interface_draws();
+    let [Picture(portrait), Picture(health), Picture(perk)] = draws.as_slice() else {
+        panic!("expected a portrait, health gauge and active perk");
+    };
+    assert_eq!(portrait.rect, [8.0, 8.0, 72.0, 72.0]);
+    assert_eq!(health.rect, [32.0, 40.0, 48.0, 50.0]);
+    assert_eq!(health.uv, [0.0, 0.5, 1.0, 1.0]);
+    assert_eq!(perk.rect, [560.0, 192.0, 624.0, 256.0]);
+    assert_eq!(perk.uv, [0.75, 0.5, 1.0, 1.0]);
+    engine.control_input(ControlInput::Button {
+        code: 65,
+        pressed: true,
+    });
+    engine.frame(16)?;
+    engine.frame(16)?;
+    assert_eq!(trace.take(), ["script:available 29"]);
+    let draws = engine.host.interface_draws();
+    assert!(
+        draws
+            .iter()
+            .any(|node| matches!(node, Picture(sprite) if sprite.uv == [0.25,0.5,0.5,1.0]))
+    );
+    engine.control_input(ControlInput::Button {
+        code: 13,
+        pressed: true,
+    });
+    engine.frame(16)?;
+    engine.frame(16)?;
+    assert_eq!(trace.take(), ["script:check Walk", "script:launch 29 Walk"]);
+    engine.emit_event("Hide", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert!(engine.host.interface_draws().is_empty());
+    Ok(())
+}
+
+#[test]
+fn world_dialogue_paginates_then_confirms_an_empty_script_response() -> Result<()> {
+    let temp = Temporary::new()?;
+    let ini = temp.0.join("RESOURCE/INI");
+    let textures = temp.0.join("RESOURCE/Textures/Dialog");
+    std::fs::create_dir_all(&ini)?;
+    std::fs::create_dir_all(&textures)?;
+    let mut tx = [0u32, 8, 8, 1, 21, 256].map(u32::to_le_bytes).concat();
+    tx.extend([255; 256]);
+    std::fs::write(textures.join("interface.tga.tx"), tx)?;
+    std::fs::write(
+        ini.join("fonts.ini"),
+        "[DIALOG2]\nTexture=Dialog/interface.tga\nHeight=8\nTexture_xsize=8\nTexture_ysize=8\nchar_A=0,0,4,8\nchar_B=4,0,4,8\n",
+    )?;
+    std::fs::write(temp.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        temp.0.join("main.c"),
+        r#"
+        object talk;
+        #event_handler("DialogEvent","Answer");
+        void Main() {
+            CreateEntity(&talk,"dialog");
+            talk.Text = "AA\nBB";
+            talk.Links.l1 = "";
+            talk.Links.l1.go = "Done";
+            LayerAddObject(1,&talk,0);
+            MapControl(CreateControl("DlgAction2"),13);
+        }
+        void Answer() {
+            Trace(talk.CurrentNode);
+            DeleteClass(&talk);
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&temp.0)?;
+    let trace = Trace::default();
+    let mut engine = Startup::load(&game)?.engine(&game, ScriptEncoding::Utf8, host(&trace)?)?;
+    engine.host.set_interface_window(800, 600);
+    engine.frame(16)?;
+    let text = |engine: &Engine| {
+        engine
+            .host
+            .interface_text_draws()
+            .into_iter()
+            .map(|draw| draw.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(text(&engine), ["AA..."]);
+    engine.control_input(ControlInput::Button {
+        code: 13,
+        pressed: true,
+    });
+    engine.frame(16)?;
+    engine.frame(16)?;
+    assert_eq!(text(&engine), ["BB"]);
+    assert!(trace.take().is_empty());
+    for pressed in [false, true] {
+        engine.control_input(ControlInput::Button { code: 13, pressed });
+        engine.frame(16)?;
+        engine.frame(16)?;
+    }
+    assert_eq!(trace.take(), ["script:Done"]);
+    assert!(engine.host.interface_draws().is_empty());
+    assert!(engine.host.entities.first_id("dialog").is_none());
+    Ok(())
+}
+
+#[test]
 fn configured_battle_log_receives_viewport_messages_and_runs_quick_actions() -> Result<()> {
     let temp = Temporary::new()?;
     std::fs::write(

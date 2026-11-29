@@ -251,6 +251,6 @@ fn create(
 
 #[cfg(test)]
 mod creation_tests;
-mod messages;
+pub(crate) mod messages;
 #[cfg(test)]
 mod tests;

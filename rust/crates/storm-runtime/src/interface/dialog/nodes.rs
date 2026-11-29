@@ -9,7 +9,7 @@ mod rectangle;
 mod strings;
 mod table;
 mod text_button;
-mod wrap;
+pub(in crate::interface) mod wrap;
 
 use super::{Shared, color, decode, load_font, load_texture, records};
 use crate::{config::ini_integer, controls::Controls, interface::InterfaceScreen};

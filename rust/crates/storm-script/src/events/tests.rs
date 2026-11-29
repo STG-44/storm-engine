@@ -15,6 +15,43 @@ fn empty() -> Result<Message> {
 }
 
 #[test]
+fn script_events_pass_live_attribute_references() -> Result<()> {
+    let mut runtime = Runtime::compile(
+        r#"
+        object location;
+
+        void Init() {
+            SetEventHandler("Exit", "Append", 0);
+            location.marker = "start";
+            Event("Exit", "as", &location, "-immediate");
+            PostEvent("Exit", 0, "as", &location, "-queued");
+        }
+
+        void Append() {
+            aref target = GetEventData();
+            string suffix = GetEventData();
+            target.marker = target.marker + suffix;
+        }
+
+        string Marker() { return location.marker; }
+    "#,
+    )?;
+    let limits = Limits::default();
+    runtime.call("Init", &[], &mut (), limits)?;
+    assert_eq!(
+        runtime.call("Marker", &[], &mut (), limits)?,
+        Value::String("start-immediate".into())
+    );
+    assert_eq!(runtime.advance_frame(0, &mut (), limits)?, 0);
+    assert_eq!(runtime.advance_frame(0, &mut (), limits)?, 1);
+    assert_eq!(
+        runtime.call("Marker", &[], &mut (), limits)?,
+        Value::String("start-immediate-queued".into())
+    );
+    Ok(())
+}
+
+#[test]
 fn retained_event_table_status_snapshots_match() -> Result<()> {
     use serde_json::{Value as Json, json};
     let fixture: Json = serde_json::from_str(include_str!("../../reference/events/cases.json"))?;

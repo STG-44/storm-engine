@@ -1,4 +1,8 @@
-pub(super) fn lines(label: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
+pub(in crate::interface) fn lines(
+    label: &str,
+    width: i32,
+    measure: impl Fn(&str) -> i32,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let mut rest = label;
     loop {
