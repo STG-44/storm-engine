@@ -10,7 +10,7 @@ use std::{
 };
 use storm_core::{Entity, EntityDestroy, EntityId, EntityInit, Message, Stage};
 use storm_render::{
-    model::{ModelAsset, ModelInstance, NativeRigFrame, SailDamageSettings},
+    model::{ModelAsset, ModelInstance, NativeRigFrame, SailDamageSettings, Skeleton},
     texture_paths::TexturePaths,
 };
 mod render;
@@ -27,6 +27,7 @@ const MAX_DRAWS: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DrawPart {
     Body,
+    Character,
     MenuItem(u8, bool),
     Sails,
     Ropes,
@@ -43,6 +44,8 @@ pub struct Draw {
     pub matrix: [f32; 16],
     /// Per-instance world transforms in the same native coordinate space.
     pub instances: Option<Rc<[ModelInstance]>>,
+    /// Absolute frame in the original character's AN data.
+    pub character_frame: Option<f32>,
     pub ambient_light: Option<[u8; 3]>,
     pub rig: Option<Arc<NativeRigFrame>>,
     pub part: DrawPart,
@@ -51,6 +54,7 @@ struct State {
     geometry: Option<Rc<ModelAsset>>,
     source: Option<PathBuf>,
     matrix: [f32; 16],
+    character_frame: Option<f32>,
     revision: u64,
 }
 impl Default for State {
@@ -59,6 +63,7 @@ impl Default for State {
             geometry: None,
             source: None,
             matrix: IDENTITY,
+            character_frame: None,
             revision: 0,
         }
     }
@@ -144,9 +149,14 @@ impl Models {
             asset: asset.clone(),
             matrix: state.matrix,
             instances: None,
+            character_frame: state.character_frame,
             ambient_light: self.0.ambient_light.get(),
             rig: None,
-            part: DrawPart::Body,
+            part: if state.character_frame.is_some() {
+                DrawPart::Character
+            } else {
+                DrawPart::Body
+            },
         }))
     }
 
@@ -186,6 +196,40 @@ impl Models {
         self.set_asset(id, asset, Some(path))
     }
 
+    pub(crate) fn load_character(
+        &self,
+        name: &str,
+        skeleton: Arc<Skeleton>,
+    ) -> Result<(PathBuf, Rc<ModelAsset>)> {
+        let path = self
+            .0
+            .game
+            .resolve(&format!("RESOURCE/MODELS/Characters/{name}.gm"))?;
+        let paths = self
+            .0
+            .texture_paths
+            .try_borrow()
+            .context("reentrant renderer texture paths")?;
+        let asset = ModelAsset::load_character(&path, self.0.game.root(), &paths, skeleton)
+            .with_context(|| format!("load character model {name}"))?;
+        Ok((path, Rc::new(asset)))
+    }
+
+    pub(crate) fn set_character_frame(&self, id: EntityId, frame: f32) -> Result<()> {
+        let registry = self
+            .0
+            .models
+            .try_borrow()
+            .context("reentrant model registry")?;
+        let mut state = registry
+            .get(&id.raw())
+            .context("missing character model owner")?
+            .try_borrow_mut()
+            .context("reentrant model state")?;
+        state.character_frame = Some(frame);
+        Ok(())
+    }
+
     pub(crate) fn set_asset(
         &self,
         id: EntityId,
@@ -208,6 +252,7 @@ impl Models {
             .context("model revision overflow")?;
         state.geometry = Some(asset);
         state.source = source;
+        state.character_frame = None;
         Ok(())
     }
 

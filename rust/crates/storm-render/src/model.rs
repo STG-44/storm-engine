@@ -33,7 +33,7 @@ mod sail_damage;
 mod sails;
 pub use sail_damage::{SailDamageMaterial, SailDamageSettings, SailImpact, original_sail_speed};
 mod ship;
-pub use crew::{CrewPatch, Patrol, Skeleton};
+pub use crew::{CharacterSkin, CrewPatch, Patrol, Skeleton};
 pub use effects::{DynamicMesh, ParticlePatch};
 pub use rigging::{
     FlagOrigin, FlagPatch, LocatorEnd, LocatorRope, NativeShroud, RigMesh, RiggingConfig,
@@ -549,6 +549,7 @@ pub struct ModelScene {
     pose_buffer: wgpu::Buffer,
     pose: ModelPose,
     model_root: Option<Mat4>,
+    character_frame: f32,
     ambient: u32,
     waves: storm_sim::Waves,
     rig: storm_sim::RigState,
@@ -1169,6 +1170,7 @@ impl ModelScene {
             native_sail_geometry: false,
             native_pose_math: false,
             model_root: None,
+            character_frame: 0.0,
             ambient: 0,
             wave_buffer,
             sea_map_buffer,
@@ -1216,6 +1218,9 @@ impl ModelScene {
     }
     pub fn set_ambient_light(&mut self, rgb: Option<[u8; 3]>) {
         self.ambient = rgb.map_or(0, |[r, g, b]| u32::from_be_bytes([255, r, g, b]));
+    }
+    pub fn set_character_frame(&mut self, frame: f32) {
+        self.character_frame = frame;
     }
     fn pose_matrix(&self) -> Result<Mat4> {
         if let Some(matrix) = self.model_root {
@@ -1839,7 +1844,9 @@ impl ModelScene {
                                 });
                     }
                 }
-                if let DynamicMesh::Particles(patch) = dynamic
+                if let DynamicMesh::Character(skin) = dynamic {
+                    skin.deform(vertices, self.character_frame)?;
+                } else if let DynamicMesh::Particles(patch) = dynamic
                     && patch.style.is_some()
                 {
                     patch.deform(

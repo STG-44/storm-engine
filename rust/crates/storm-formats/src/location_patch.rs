@@ -25,6 +25,50 @@ pub struct LocationPatch {
 }
 
 impl LocationPatch {
+    /// Find the surface nearest the supplied Y in the native X/Z map cell.
+    /// The cell can contain several overlapping decks.
+    pub fn find_node(&self, [x, y, z]: [f32; 3]) -> Option<(usize, f32)> {
+        if ![x, y, z].into_iter().all(f32::is_finite) {
+            return None;
+        }
+        let [[min_x, _, min_z], [max_x, _, max_z]] = self.bounds;
+        let [rows, cols] = self.grid_size;
+        let col = ((x - min_x) / ((max_x - min_x) / cols as f32)).trunc();
+        let row = ((z - min_z) / ((max_z - min_z) / rows as f32)).trunc();
+        if col < 0.0 || col >= cols as f32 || row < 0.0 || row >= rows as f32 {
+            return None;
+        }
+        let [start, size] = self.cells[row as usize * cols + col as usize];
+        let mut nearest = None;
+        let mut distance = f32::INFINITY;
+        for &index in &self.cell_triangles[start as usize..(start + size) as usize] {
+            let triangle = &self.triangles[usize::from(index)];
+            let points = triangle
+                .vertices
+                .map(|vertex| self.vertices[usize::from(vertex)]);
+            let inside = (0..3).all(|i| {
+                let [sx, _, sz] = points[i];
+                let [ex, _, ez] = points[(i + 1) % 3];
+                let nx = -(ez - sz);
+                let nz = ex - sx;
+                x * nx + z * nz <= sx * nx + sz * nz
+            });
+            let [nx, ny, nz] = self.normals[usize::from(triangle.normal)];
+            if !inside || ny == 0.0 {
+                continue;
+            }
+            let [sx, sy, sz] = points[0];
+            let d = nx * sx + ny * sy + nz * sz;
+            let height = (f64::from(d - nx * x - nz * z) / f64::from(ny) + 0.0001) as f32;
+            let difference = (y - height).abs();
+            if difference < distance {
+                distance = difference;
+                nearest = Some((usize::from(index), height));
+            }
+        }
+        nearest
+    }
+
     pub fn vertex_center(&self) -> [f32; 3] {
         let mut center = [0.0; 3];
         for vertex in &self.vertices {

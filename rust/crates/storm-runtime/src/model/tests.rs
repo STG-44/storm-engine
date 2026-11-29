@@ -44,15 +44,26 @@ fn with_labels(source: &[u8], extra: &[(&str, &str, [f32; 3])]) -> Vec<u8> {
     let mut names = source[72..names_end].to_vec();
     let mut offsets = Vec::new();
     let mut labels = Vec::new();
+    let mut names_by_id = std::collections::BTreeMap::new();
+    for i in 0..word(source, 3) {
+        let offset = word(&source[names_end..table_end], i);
+        let name = names[offset..].split(|&byte| byte == 0).next().unwrap();
+        names_by_id.insert(name.to_vec(), offset);
+    }
+    let mut intern = |name: &str| {
+        *names_by_id
+            .entry(name.as_bytes().to_vec())
+            .or_insert_with(|| {
+                let offset = names.len();
+                names.extend_from_slice(name.as_bytes());
+                names.push(0);
+                offsets.extend_from_slice(&(offset as u32).to_le_bytes());
+                offset
+            })
+    };
     for &(group, name, position) in extra {
-        let group_id = names.len();
-        names.extend_from_slice(group.as_bytes());
-        names.push(0);
-        let name_id = names.len();
-        names.extend_from_slice(name.as_bytes());
-        names.push(0);
-        offsets.extend_from_slice(&(group_id as u32).to_le_bytes());
-        offsets.extend_from_slice(&(name_id as u32).to_le_bytes());
+        let group_id = intern(group);
+        let name_id = intern(name);
         let mut label = vec![0u8; 108];
         set(&mut label, 0, group_id);
         set(&mut label, 1, name_id);
@@ -64,7 +75,7 @@ fn with_labels(source: &[u8], extra: &[(&str, &str, [f32; 3])]) -> Vec<u8> {
         labels.extend(label);
     }
     set(&mut header, 2, names.len());
-    set(&mut header, 3, word(source, 3) + extra.len() * 2);
+    set(&mut header, 3, word(source, 3) + offsets.len() / 4);
     set(&mut header, 7, word(source, 7) + extra.len());
     [
         header,
@@ -407,6 +418,179 @@ fn original_character_groups_roundtrip_and_decay_relation_state() -> Result<()> 
             "hostile=1/1",
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> Result<()> {
+    let files = fixture()?;
+    let resource = files.0.join("RESOURCE");
+    let characters = resource.join("MODELS/Characters");
+    let textures = resource.join("Textures/Characters");
+    let ammo = resource.join("MODELS/Ammo");
+    let ammo_textures = resource.join("Textures/Ammo");
+    let animations = resource.join("animation");
+    for directory in [&characters, &textures, &ammo, &ammo_textures, &animations] {
+        std::fs::create_dir_all(directory)?;
+    }
+    for entry in std::fs::read_dir(resource.join("Textures"))? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), textures.join(entry.file_name()))?;
+            std::fs::copy(entry.path(), ammo_textures.join(entry.file_name()))?;
+        }
+    }
+    let original = std::fs::read(resource.join("MODELS/root_yard.gm"))?;
+    std::fs::write(ammo.join("saber.gm"), &original)?;
+    assert_eq!(word(&original, 10), 1);
+    let descriptor = 72
+        + word(&original, 2)
+        + 4 * (word(&original, 3) + word(&original, 4))
+        + 56 * word(&original, 5)
+        + 80 * word(&original, 6)
+        + 108 * word(&original, 7)
+        + 104 * word(&original, 8)
+        + 6 * word(&original, 9);
+    assert_eq!(word(&original[descriptor..], 0), 0);
+    let old_size = word(&original[descriptor..], 1);
+    let start = descriptor + 8;
+    let end = start + old_size;
+    let mut animated = original[..start].to_vec();
+    set(&mut animated, descriptor / 4, 4);
+    set(&mut animated, descriptor / 4 + 1, old_size / 36 * 44);
+    for vertex in original[start..end].chunks_exact(36) {
+        animated.extend(&vertex[..12]);
+        animated.extend(1.0_f32.to_le_bytes());
+        animated.extend(0_u32.to_le_bytes());
+        animated.extend(&vertex[12..]);
+    }
+    animated.extend(&original[end..]);
+    std::fs::write(
+        characters.join("Hero.gm"),
+        with_labels(
+            &animated,
+            &[
+                ("sockets", "Saber_belt", [0.4, 0.8, 0.0]),
+                ("sockets", "Saber_hand", [-0.25, 1.3, 0.0]),
+            ],
+        ),
+    )?;
+    let mut skeleton = [4_u32, 1, 10.0_f32.to_bits(), u32::MAX]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    for pos in [
+        [0.0_f32; 3],
+        [0.0; 3],
+        [0.3, 0.0, 0.0],
+        [0.6, 0.0, 0.0],
+        [0.9, 0.0, 0.0],
+    ] {
+        skeleton.extend(pos.into_iter().flat_map(f32::to_le_bytes));
+    }
+    for _ in 0..4 {
+        skeleton.extend(
+            [0.0_f32, 0.0, 0.0, 1.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+    }
+    std::fs::write(animations.join("hero.an"), skeleton)?;
+    std::fs::write(
+        animations.join("hero.ani"),
+        "animation=hero.an\n[idle_1]\nstart_time=0\nend_time=2\n[gesture]\nstart_time=2\nend_time=3\ntype=reverse\n",
+    )?;
+    let mut empty = [0; 72];
+    empty[..4].copy_from_slice(b"50.1");
+    std::fs::write(
+        resource.join("MODELS/locators.gm"),
+        with_labels(&empty, &[("rld", "entry", [1.0, 4.0, -2.0])]),
+    )?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, model;
+        #event_handler("gesture", "Gesture");
+        #event_handler("unload", "Unload");
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"lssll",30100,"locators","",10,0);
+            SendMessage(loc,"l",30130);
+            CreateEntity(&player,"Player");
+            SendMessage(player,"lss",30200,"hero","hero");
+            SendMessage(player,"llsfll",30360,0,"saber",0.1,0,0);
+            SendMessage(player,"le",30201,&model);
+            SendMessage(player,"lss",30212,"RLD","Entry");
+            float x,y,z;
+            SendMessage(player,"leee",30202,&x,&y,&z);
+            if (IsEntity(model) && x == 1.0 && y == 4.0 && z == -2.0) Trace("spawned");
+        }
+        void Gesture() {
+            SendMessage(player,"ls",30350,"gesture");
+            SendMessage(player,"ll",21011,1);
+        }
+        void Unload() { DeleteClass(&player); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |text| {
+        log.borrow_mut().push(text.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    assert_eq!(*trace.borrow(), ["spawned"]);
+    let draws = models.draws()?;
+    assert_eq!(draws.len(), 2);
+    let [first, saber] = &draws[..] else {
+        unreachable!()
+    };
+    assert_eq!(first.part, DrawPart::Character);
+    assert_eq!(&first.matrix[12..15], &[1.0, 4.0, -2.0]);
+    assert_eq!(first.character_frame, Some(0.0));
+    assert_eq!(saber.part, DrawPart::Character);
+    assert_eq!(saber.character_frame, None);
+    assert_eq!(&saber.matrix[12..15], &[0.6, 4.8, -2.0]);
+    engine.emit_event("gesture", &mut Message::new("", vec![])?)?;
+    engine.frame(50)?;
+    let posed = models.draws()?;
+    let [second, drawn_saber] = &posed[..] else {
+        unreachable!()
+    };
+    assert_eq!(second.character_frame, Some(2.5));
+    assert_eq!(drawn_saber.entity, saber.entity);
+    assert!((drawn_saber.matrix[12] - 0.5).abs() < 1e-5);
+    assert_eq!(&drawn_saber.matrix[13..15], &[5.3, -2.0]);
+    let mesh = second
+        .asset
+        .meshes
+        .iter()
+        .find(|mesh| {
+            matches!(
+                mesh.dynamic,
+                Some(storm_render::model::DynamicMesh::Character(_))
+            )
+        })
+        .context("skinned mesh")?;
+    let Some(storm_render::model::DynamicMesh::Character(skin)) = &mesh.dynamic else {
+        unreachable!()
+    };
+    let mut later = mesh.vertices.clone();
+    skin.deform(&mut later, 2.5)?;
+    assert!((later[0].position[0] - mesh.vertices[0].position[0] + 0.75).abs() < 1e-5);
+    engine.emit_event("unload", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert!(!models.live_ids()?.contains(&first.entity));
+    assert!(!models.live_ids()?.contains(&saber.entity));
+    engine.frame(16)?;
+    assert!(models.draws()?.is_empty());
     Ok(())
 }
 

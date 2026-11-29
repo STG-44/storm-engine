@@ -11,12 +11,13 @@ use storm_formats::{
 
 #[derive(Debug)]
 pub struct Skeleton {
-    pub animation: Animation,
+    pub animation: Arc<Animation>,
     pub walk: Clip,
     inverse_bind: Vec<Mat4>,
 }
 impl Skeleton {
-    pub fn new(animation: Animation, walk: Clip) -> Self {
+    pub fn new(animation: impl Into<Arc<Animation>>, walk: Clip) -> Self {
+        let animation = animation.into();
         let mut bind = vec![Mat4::IDENTITY; animation.parents.len()];
         for &i in &animation.order {
             let local = Mat4::from_rotation_translation(
@@ -41,8 +42,14 @@ impl Skeleton {
             } else {
                 0.0
             };
+        self.frame_palette(frame)
+    }
+
+    fn frame_palette(&self, frame: f32) -> Vec<Mat4> {
+        let a = &self.animation;
+        let frame = frame.min((a.frames - 1) as f32);
         let first = frame.floor() as usize;
-        let next = (first + 1).min(self.walk.last);
+        let next = (first + 1).min(a.frames - 1);
         let k = frame.fract();
         let mut result = vec![Mat4::IDENTITY; a.parents.len()];
         for &i in &a.order {
@@ -60,6 +67,88 @@ impl Skeleton {
             *matrix *= self.inverse_bind[i];
         }
         result
+    }
+
+    pub fn attachment_matrices<const N: usize>(
+        &self,
+        frame: f32,
+        model: [f32; 16],
+        sockets: [Option<([f32; 16], usize)>; N],
+    ) -> [Option<[f32; 16]>; N] {
+        let palette = self.frame_palette(frame);
+        let world = Mat4::from_cols_array(&model);
+        let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        sockets.map(|entry| {
+            let (mut matrix, bone) = entry?;
+            let bone = palette.get(bone)?;
+            [matrix[3], matrix[7], matrix[11], matrix[15]] = [0.0, 0.0, 0.0, 1.0];
+            // Keep the character's mirrored X position and the item's handedness.
+            Some((world * mirror * bone * Mat4::from_cols_array(&matrix) * mirror).to_cols_array())
+        })
+    }
+}
+
+/// Authored two-bone character vertices in GM space, without a crew patrol.
+#[derive(Clone, Debug)]
+pub struct CharacterSkin {
+    skeleton: Arc<Skeleton>,
+    vertices: Arc<[Vertex]>,
+    placement: Mat4,
+}
+
+impl CharacterSkin {
+    pub(super) fn new(
+        skeleton: Arc<Skeleton>,
+        vertices: &[Vertex],
+        placement: Mat4,
+    ) -> Result<Self> {
+        let count = skeleton.animation.parents.len();
+        ensure!(
+            vertices
+                .iter()
+                .all(|v| v.skin.as_ref().is_some_and(|skin| {
+                    skin.bones.iter().all(|&bone| usize::from(bone) < count)
+                })),
+            "character GM bone is outside its AN skeleton"
+        );
+        Ok(Self {
+            skeleton,
+            vertices: vertices.into(),
+            // MODELR's animated vertex conversion flips X before view-space Z reflection.
+            placement: placement * Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)),
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    pub fn deform(&self, out: &mut [ModelVertex], frame: f32) -> Result<()> {
+        ensure!(
+            out.len() == self.vertices.len() && frame.is_finite() && frame >= 0.0,
+            "invalid character skin frame"
+        );
+        let palette = self.skeleton.frame_palette(frame);
+        let normal_matrix = self.placement.inverse().transpose();
+        for (from, to) in self.vertices.iter().zip(out) {
+            let skin = from.skin.as_ref().expect("checked character skin");
+            let [a, b] = skin.bones.map(|bone| palette[usize::from(bone)]);
+            let position = Vec3::from_array(from.position);
+            let normal = Vec3::from_array(from.normal);
+            let weight = skin.weight;
+            let point = a
+                .transform_point3(position)
+                .lerp(b.transform_point3(position), 1.0 - weight);
+            let normal = a
+                .transform_vector3(normal)
+                .lerp(b.transform_vector3(normal), 1.0 - weight);
+            to.position = self.placement.transform_point3(point).to_array();
+            to.normal = normal_matrix
+                .transform_vector3(normal)
+                .normalize_or_zero()
+                .to_array();
+        }
+        Ok(())
     }
 }
 

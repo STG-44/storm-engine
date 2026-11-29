@@ -294,6 +294,7 @@ impl Entity for Actor {
                             asset: group.asset.clone(),
                             rig: Some(Arc::new(group.frame()?)),
                             instances: None,
+                            character_frame: None,
                             part: DrawPart::Ropes,
                             ..draw
                         })?;

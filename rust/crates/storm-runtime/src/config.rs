@@ -164,6 +164,7 @@ impl Startup {
         crate::sky::Skies::register(&mut host, game.clone())?;
         crate::teleport::register(&mut host, game.clone())?;
         crate::character_animation::CharacterAnimations::register(&mut host, game.clone())?;
+        crate::character::Characters::register(&mut host, game.clone())?;
         storm_script::Host::world(&host).use_game_limits();
         let language = crate::script_libraries::interface::LanguageService::new(game.clone());
         crate::interface::Interfaces::register(&mut host, game.clone(), language.clone())?;

@@ -538,6 +538,7 @@ impl Entity for Actor {
                             asset: group.asset.clone(),
                             rig: Some(group.frame.clone()),
                             instances: None,
+                            character_frame: None,
                             part: DrawPart::Sails,
                             ..draw
                         })?;

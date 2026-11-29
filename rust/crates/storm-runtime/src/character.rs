@@ -1,0 +1,627 @@
+//! Native location character ownership, animated models, and spawn messages.
+mod equipment;
+
+use crate::{
+    GameDirectory, NativeHost,
+    character_animation::{Action, CharacterAnimation, CharacterAnimations},
+    location::LocationNavigation,
+    model::{IDENTITY, Models},
+};
+use anyhow::{Context, Result, bail};
+use equipment::{Equipment, GUN, Socket, weapon_sockets};
+use std::{cell::RefCell, collections::BTreeMap, f32::consts::TAU, rc::Rc};
+use storm_core::{
+    AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityManager,
+    EntityMessage, Message, ScriptScalar, Stage,
+};
+use storm_formats::geometry::Geometry;
+
+const BLADE_HAND: i32 = 21011;
+const SET_MODEL: i32 = 30200;
+const GET_MODEL: i32 = 30201;
+const GET_POS: i32 = 30202;
+const GET_ANGLE: i32 = 30203;
+const DISTANCE_2D: i32 = 30204;
+const DISTANCE_3D: i32 = 30205;
+const TELEPORT: i32 = 30210;
+const TELEPORT_ANGLE: i32 = 30211;
+const TELEPORT_LOCATOR: i32 = 30212;
+const ADD_DETECTOR: i32 = 30220;
+const DEL_DETECTOR: i32 = 30221;
+const ENTRY: i32 = 30330;
+const EXIT: i32 = 30331;
+const TURN_BY_LOCATOR: i32 = 30340;
+const TURN_BY_CHARACTER: i32 = 30341;
+const TURN_BY_POINT: i32 = 30342;
+const TURN_ANGLE: i32 = 30343;
+const PUSH_ANGLE: i32 = 30344;
+const POP_ANGLE: i32 = 30345;
+const PLAY_ACTION: i32 = 30350;
+const SET_BLADE: i32 = 30360;
+const SET_GUN: i32 = 30361;
+const FIGHT_LEVEL: i32 = 30362;
+const EXTENDED: i32 = 30373;
+const GET_TASK: i32 = 30403;
+const REALIZE: u8 = 1;
+const SUN_TRACE: u8 = 18;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Pose {
+    pub position: [f32; 3],
+    pub angle: f32,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Characters(Rc<RefCell<BTreeMap<u64, (EntityId, Pose)>>>);
+
+impl Characters {
+    pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()> {
+        let characters = Self::default();
+        for (class, player) in [("Player", true), ("NPCharacter", false)] {
+            let characters = characters.clone();
+            let models = host.models.clone();
+            let navigation = host.location_navigation.clone();
+            let animations = host.character_animations.clone();
+            let game = game.clone();
+            host.entities.register_class(class, move || {
+                Ok(Box::new(Actor {
+                    game: game.clone(),
+                    characters: characters.clone(),
+                    models: models.clone(),
+                    navigation: navigation.clone(),
+                    animations: animations.clone(),
+                    id: EntityId::INVALID,
+                    location: EntityId::INVALID,
+                    root: None,
+                    model: None,
+                    equipment: Equipment::default(),
+                    pose: Pose::default(),
+                    published: false,
+                    angles: Vec::new(),
+                    detectors: Vec::new(),
+                    male: true,
+                    fight_level: 0.0,
+                    player,
+                }))
+            })?;
+        }
+        host.characters = Some(characters);
+        Ok(())
+    }
+
+    pub(crate) fn pose(&self, id: EntityId) -> Option<Pose> {
+        self.0.borrow().get(&id.raw()).map(|(_, pose)| *pose)
+    }
+
+    fn occupied(
+        &self,
+        location: EntityId,
+        ignore: EntityId,
+        position: [f32; 3],
+        manager: &EntityManager,
+    ) -> bool {
+        self.0.borrow().iter().any(|(&id, &(owner, pose))| {
+            if owner != location || id == ignore.raw() || !manager.is_valid(EntityId::from_raw(id))
+            {
+                return false;
+            }
+            let [dx, dy, dz] = std::array::from_fn(|axis| position[axis] - pose.position[axis]);
+            // Supervisor::CheckPosition uses the native squared-distance comparison.
+            dy.abs() <= 1.8 * 0.8 && dx * dx + dz * dz <= 0.4 * 0.8
+        })
+    }
+}
+
+struct Playback {
+    id: EntityId,
+    source: Rc<CharacterAnimation>,
+    idle: Option<Action>,
+    selected: Option<Action>,
+    sockets: [[Option<Socket>; 2]; 3],
+    seconds: f32,
+}
+
+impl Playback {
+    fn frame(&self) -> f32 {
+        self.selected.or(self.idle).map_or(0.0, |action| {
+            action.frame(
+                self.seconds,
+                self.source.skeleton.fps,
+                self.selected.is_none(),
+            )
+        })
+    }
+}
+
+struct Actor {
+    game: GameDirectory,
+    characters: Characters,
+    models: Option<Models>,
+    navigation: Option<LocationNavigation>,
+    animations: Option<CharacterAnimations>,
+    id: EntityId,
+    location: EntityId,
+    root: Option<AttributeId>,
+    model: Option<Playback>,
+    equipment: Equipment,
+    pose: Pose,
+    published: bool,
+    angles: Vec<f32>,
+    detectors: Vec<String>,
+    male: bool,
+    fight_level: f32,
+    player: bool,
+}
+
+impl Actor {
+    fn models(&self) -> Result<&Models> {
+        self.models
+            .as_ref()
+            .context("native character requires MODELR")
+    }
+
+    fn load_model(
+        &mut self,
+        context: &mut EntityMessage<'_>,
+        name: &str,
+        animation: &str,
+    ) -> Result<()> {
+        let source = match self
+            .animations
+            .as_ref()
+            .and_then(|cache| cache.get(animation, context.manager))
+        {
+            Some(source) => source,
+            None => Rc::new(CharacterAnimation::load(&self.game, animation)?),
+        };
+        let models = self.models()?;
+        let (path, asset) = models.load_character(name, source.skinning())?;
+        let bytes = self.game.read(
+            &format!("RESOURCE/MODELS/Characters/{name}.gm"),
+            64 * 1024 * 1024,
+        )?;
+        let sockets = weapon_sockets(&Geometry::read(&bytes)?);
+        let id = context.manager.create("MODELR", context.store, None)?;
+        let idle = source.action("idle_1").or_else(|| source.action("idle"));
+        let model = Playback {
+            id,
+            source,
+            idle,
+            selected: None,
+            sockets,
+            seconds: 0.0,
+        };
+        let install = (|| -> Result<()> {
+            models.set_asset(id, asset, Some(path))?;
+            models.set_character_frame(id, model.frame())?;
+            models.set_matrix(id, pose_matrix(self.pose))?;
+            context.manager.add_to_layer(REALIZE, id, 20)?;
+            context.manager.add_to_layer(SUN_TRACE, id, 10)?;
+            Ok(())
+        })();
+        if let Err(error) = install {
+            context.manager.erase(id);
+            return Err(error);
+        }
+        if let Some(old) = self.model.replace(model) {
+            context.manager.erase(old.id);
+        }
+        Ok(())
+    }
+
+    fn position(&mut self, position: [f32; 3], angle: f32) -> Result<bool> {
+        let Some(model) = self.model.as_ref() else {
+            return Ok(false);
+        };
+        if !position.into_iter().chain([angle]).all(f32::is_finite) {
+            return Ok(false);
+        }
+        let mut pose = Pose { position, angle };
+        if let Some((_, bearing)) = self
+            .navigation
+            .as_ref()
+            .and_then(|nav| nav.patch(self.location))
+            .and_then(|patch| patch.find_node(position))
+        {
+            pose.position[1] = pose.position[1].max(bearing);
+        }
+        self.models()?.set_matrix(model.id, pose_matrix(pose))?;
+        self.pose = pose;
+        self.published = true;
+        self.characters
+            .0
+            .borrow_mut()
+            .insert(self.id.raw(), (self.location, pose));
+        Ok(true)
+    }
+
+    fn locator_group(&self, context: &EntityMessage<'_>, group: &str) -> Option<AttributeId> {
+        let root = context.manager.attribute_root(self.location)?;
+        context
+            .store
+            .child(context.store.child(root, "locators")?, group)
+    }
+
+    fn locator(&self, context: &EntityMessage<'_>, group: &str, name: &str) -> Option<Pose> {
+        if group.is_empty() || name.is_empty() {
+            return None;
+        }
+        let locator = context
+            .store
+            .child(self.locator_group(context, group)?, name)?;
+        let vec = |node| ["x", "y", "z"].map(|axis| context.store.as_float(node, Some(axis), 0.0));
+        let [x, _, z] = vec(context.store.child(locator, "vz")?);
+        let angle = if x * x + z * z > 0.0000001 {
+            x.atan2(z)
+        } else {
+            0.0
+        };
+        Some(Pose {
+            position: vec(locator),
+            angle,
+        })
+    }
+
+    fn teleport_locator(
+        &mut self,
+        context: &EntityMessage<'_>,
+        group: &str,
+        name: &str,
+    ) -> Result<bool> {
+        let Some(mut pose) = self.locator(context, group, name) else {
+            return Ok(false);
+        };
+        let occupied = |position| {
+            self.characters
+                .occupied(self.location, self.id, position, context.manager)
+        };
+        if occupied(pose.position)
+            && let Some(patch) = self
+                .navigation
+                .as_ref()
+                .and_then(|nav| nav.patch(self.location))
+        {
+            for index in 0..10 {
+                let (sin, cos) = (index as f32 / 9.0 * TAU).sin_cos();
+                let [x, y, z] = pose.position;
+                let mut candidate = [x + 1.75 * sin, y, z + 1.75 * cos];
+                if let Some((_, floor)) = patch.find_node(candidate)
+                    && (floor - y).abs() <= 2.0
+                {
+                    candidate[1] = floor + 0.01;
+                    if !occupied(candidate) {
+                        pose.position = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+        self.position(pose.position, pose.angle)
+    }
+
+    fn turn(&mut self, angle: f32) -> Result<bool> {
+        if !angle.is_finite() {
+            return Ok(false);
+        }
+        let pose = Pose { angle, ..self.pose };
+        if let Some(model) = &self.model {
+            self.models()?.set_matrix(model.id, pose_matrix(pose))?;
+        }
+        self.pose = pose;
+        if self.published {
+            self.characters
+                .0
+                .borrow_mut()
+                .insert(self.id.raw(), (self.location, pose));
+        }
+        Ok(true)
+    }
+
+    fn turn_to(&mut self, [x, _, z]: [f32; 3]) -> Result<bool> {
+        let x = x - self.pose.position[0];
+        let z = z - self.pose.position[2];
+        if x == 0.0 && z == 0.0 {
+            return Ok(true);
+        }
+        self.turn(x.atan2(z))
+    }
+}
+
+impl Entity for Actor {
+    fn init(&mut self, context: &mut EntityInit<'_>) -> Result<bool> {
+        let Some(location) = context.manager.first_id("Location") else {
+            return Ok(false);
+        };
+        self.id = context.id;
+        self.location = location;
+        self.root = context.attributes;
+        context.manager.add_to_layer(0, self.id, 20)?;
+        context.manager.add_to_layer(REALIZE, self.id, 65550)?;
+        Ok(true)
+    }
+
+    fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
+        if let Some(model) = self.model.take() {
+            context.manager.erase(model.id);
+        }
+        self.equipment.clear(context.manager);
+        self.characters.0.borrow_mut().remove(&self.id.raw());
+        Ok(())
+    }
+
+    fn attribute_changed(&mut self, store: &AttributeStore, changed: AttributeId) -> Result<u32> {
+        if let Some(root) = self.root
+            && store.child(root, "actions") == Some(changed)
+            && let Some(model) = &mut self.model
+        {
+            let idle = store
+                .lookup_path(changed, "idle.i1")?
+                .and_then(|id| store.value(id, None));
+            model.idle = idle
+                .and_then(|name| model.source.action(name))
+                .or_else(|| model.source.action("idle_1"));
+            if model.selected.is_none() {
+                model.seconds = 0.0;
+            }
+        }
+        Ok(0)
+    }
+
+    fn process_stage_checked(&mut self, stage: Stage, delta: u32) -> Result<()> {
+        let (Some(model), Some(models)) = (&mut self.model, &self.models) else {
+            return Ok(());
+        };
+        match stage {
+            Stage::Execute => {
+                model.seconds += delta as f32 * 0.001;
+                models.set_character_frame(model.id, model.frame())?;
+            }
+            Stage::Realize if self.published => self.equipment.realize(models, model, self.pose)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn process_message_with_context(
+        &mut self,
+        message: &mut Message,
+        context: &mut EntityMessage<'_>,
+    ) -> Result<u64> {
+        let success = match message.long()? {
+            SET_MODEL => {
+                let name = message.string()?.to_owned();
+                let animation = message.string()?;
+                match self.load_model(context, &name, animation) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        eprintln!("Character model {name} / {animation}: {error:#}");
+                        false
+                    }
+                }
+            }
+            GET_MODEL => {
+                let Some(model) = &self.model else {
+                    return Ok(0);
+                };
+                message
+                    .script_variable()?
+                    .set_entity(model.id, context.store)?;
+                true
+            }
+            GET_POS => {
+                for value in self.pose.position {
+                    message.script_variable()?.set(ScriptScalar::Float(value))?;
+                }
+                true
+            }
+            GET_ANGLE => {
+                message
+                    .script_variable()?
+                    .set(ScriptScalar::Float(self.pose.angle))?;
+                true
+            }
+            code @ (DISTANCE_2D | DISTANCE_3D) => {
+                let target = message.entity()?;
+                let output = message.script_variable()?;
+                let distance = if let Some(other) = self.characters.pose(target) {
+                    let [x, y, z] =
+                        std::array::from_fn(|axis| other.position[axis] - self.pose.position[axis]);
+                    (x * x + z * z + if code == DISTANCE_3D { y * y } else { 0.0 }).sqrt()
+                } else {
+                    -1.0
+                };
+                output.set(ScriptScalar::Float(distance))?;
+                distance >= 0.0
+            }
+            code @ (TELEPORT | TELEPORT_ANGLE) => {
+                let position = coordinates(message)?;
+                let angle = if code == TELEPORT_ANGLE {
+                    message.float()?
+                } else {
+                    self.pose.angle
+                };
+                self.position(position, angle)?
+            }
+            code @ (TELEPORT_LOCATOR | ENTRY) => {
+                let group = message.string()?.to_owned();
+                let name = message.string()?;
+                if code == ENTRY
+                    && let Some(model) = &self.model
+                {
+                    context.manager.add_to_layer(REALIZE, model.id, 20)?;
+                }
+                self.teleport_locator(context, &group, name)?
+            }
+            EXIT => {
+                if let Some(model) = &self.model {
+                    context.manager.remove_from_layer(REALIZE, model.id)?;
+                }
+                self.published = false;
+                self.characters.0.borrow_mut().remove(&self.id.raw());
+                true
+            }
+            ADD_DETECTOR => {
+                let group = message.string()?;
+                if group.is_empty()
+                    || self.detectors.len() >= 64
+                    || self
+                        .detectors
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(group))
+                    || self.locator_group(context, group).is_none()
+                {
+                    false
+                } else {
+                    self.detectors.push(group.into());
+                    true
+                }
+            }
+            DEL_DETECTOR => {
+                let group = message.string()?;
+                if let Some(index) = self
+                    .detectors
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(group))
+                {
+                    self.detectors.swap_remove(index);
+                    true
+                } else {
+                    false
+                }
+            }
+            TURN_BY_LOCATOR => {
+                let group = message.string()?.to_owned();
+                let name = message.string()?;
+                if let Some(pose) = self.locator(context, &group, name) {
+                    self.turn_to(pose.position)?
+                } else {
+                    false
+                }
+            }
+            TURN_BY_CHARACTER => {
+                if let Some(pose) = self.characters.pose(message.entity()?) {
+                    self.turn_to(pose.position)?
+                } else {
+                    false
+                }
+            }
+            TURN_BY_POINT => self.turn_to(coordinates(message)?)?,
+            TURN_ANGLE => self.turn(message.float()?)?,
+            PUSH_ANGLE => {
+                if self.angles.len() >= 16 {
+                    false
+                } else {
+                    self.angles.push(self.pose.angle);
+                    true
+                }
+            }
+            POP_ANGLE => {
+                if let Some(angle) = self.angles.pop() {
+                    self.turn(angle)?
+                } else {
+                    false
+                }
+            }
+            PLAY_ACTION => {
+                let name = message.string()?;
+                let Some(model) = &mut self.model else {
+                    return Ok(0);
+                };
+                let next = model.source.action(name);
+                if !name.is_empty() && next.is_none() {
+                    return Ok(0);
+                }
+                model.selected = next;
+                model.seconds = 0.0;
+                true
+            }
+            SET_BLADE => {
+                let slot = if message.format() == "llsfll" {
+                    message.long()? as usize
+                } else {
+                    0
+                };
+                let name = message.string()?.to_owned();
+                message.float()?;
+                message.long()?;
+                message.long()?;
+                slot < GUN
+                    && self.equipment.set(
+                        self.models
+                            .as_ref()
+                            .context("native character requires MODELR")?,
+                        context,
+                        slot,
+                        &name,
+                    )?
+            }
+            SET_GUN => {
+                let name = message.string()?;
+                self.equipment.set(
+                    self.models
+                        .as_ref()
+                        .context("native character requires MODELR")?,
+                    context,
+                    GUN,
+                    name,
+                )?
+            }
+            BLADE_HAND => {
+                self.equipment.draw_sabers(message.long()? != 0);
+                true
+            }
+            FIGHT_LEVEL => {
+                self.fight_level = message.float()?.clamp(0.0, 1.0);
+                true
+            }
+            GET_TASK => {
+                message.script_variable()?.set(ScriptScalar::String(
+                    if self.player { "none" } else { "stay" }.into(),
+                ))?;
+                true
+            }
+            EXTENDED => match message.string()?.to_ascii_lowercase().as_str() {
+                "setsex" => {
+                    self.male = message.long()? != 0;
+                    true
+                }
+                "issetbalde" => self.equipment.saber_equipped(),
+                "isfightmode" | "isdead" => false,
+                "disttolocator" => {
+                    let group = message.string()?.to_owned();
+                    let name = message.string()?.to_owned();
+                    let output = message.script_variable()?;
+                    let value = self.locator(context, &group, &name).map_or(-1.0, |target| {
+                        target
+                            .position
+                            .into_iter()
+                            .zip(self.pose.position)
+                            .map(|(a, b)| (a - b).powi(2))
+                            .sum::<f32>()
+                            .sqrt()
+                    });
+                    output.set(ScriptScalar::Float(value))?;
+                    value >= 0.0
+                }
+                command => bail!("unported native character command {command}"),
+            },
+            code => bail!("unported native character message {code}"),
+        };
+        Ok(u64::from(success))
+    }
+}
+
+fn coordinates(message: &mut Message) -> Result<[f32; 3]> {
+    Ok([message.float()?, message.float()?, message.float()?])
+}
+
+fn pose_matrix(pose: Pose) -> [f32; 16] {
+    let mut matrix = IDENTITY;
+    let (sin, cos) = pose.angle.sin_cos();
+    matrix[0] = cos;
+    matrix[2] = -sin;
+    matrix[8] = sin;
+    matrix[10] = cos;
+    matrix[12..15].copy_from_slice(&pose.position);
+    matrix
+}

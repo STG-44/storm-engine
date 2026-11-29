@@ -3,6 +3,7 @@
 mod animals;
 mod astronomy;
 mod back_scene;
+mod character;
 mod character_animation;
 mod character_groups;
 pub mod clock;

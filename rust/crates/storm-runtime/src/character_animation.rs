@@ -1,19 +1,53 @@
 //! CharacterAnimationKipper keeps the two base animation sets resident.
-use crate::{GameDirectory, NativeHost, ScriptEncoding, config::root_fields};
+use crate::{
+    GameDirectory, NativeHost, ScriptEncoding,
+    config::{ini_field, root_fields},
+};
 use anyhow::{Context, Result};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 use storm_core::{Entity, EntityDestroy, EntityId, EntityInit, EntityManager};
 use storm_formats::{
     FormatError,
     animation::{Animation, Clip},
 };
+use storm_render::model::Skeleton;
 
 const CLASS: &str = "CharacterAnimationKipper";
 const NAMES: [&str; 2] = ["man", "towngirl"];
 
 pub struct CharacterAnimation {
-    pub skeleton: Animation,
+    pub skeleton: Arc<Animation>,
     descriptor: String,
+    skinning: OnceCell<Arc<Skeleton>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Action {
+    pub(crate) clip: Clip,
+    speed: f32,
+    repeat: bool,
+    reverse: bool,
+}
+
+impl Action {
+    pub(crate) fn frame(self, seconds: f32, fps: f32, repeat_idle: bool) -> f32 {
+        let span = (self.clip.last - self.clip.first) as f32;
+        let advance = seconds * fps * self.speed;
+        let position = if span > 0.0 && (self.repeat || repeat_idle) {
+            advance.rem_euclid(span)
+        } else {
+            advance.min(span)
+        };
+        if self.reverse {
+            self.clip.last as f32 - position
+        } else {
+            self.clip.first as f32 + position
+        }
+    }
 }
 
 impl CharacterAnimation {
@@ -21,7 +55,37 @@ impl CharacterAnimation {
         Clip::from_ini(&self.descriptor, name, self.skeleton.frames)
     }
 
-    fn load(game: &GameDirectory, name: &str) -> Result<Self> {
+    pub(crate) fn action(&self, name: &str) -> Option<Action> {
+        let clip = self.clip(name).ok()?;
+        let field = |key| {
+            ini_field(&self.descriptor, name, key)
+                .map(|text| text.split(';').next().unwrap_or_default().trim())
+        };
+        let speed = field("speed")
+            .and_then(|text| text.parse::<f32>().ok())
+            .filter(|speed| speed.is_finite() && *speed >= 0.0)
+            .unwrap_or(1.0);
+        Some(Action {
+            clip,
+            speed,
+            repeat: field("loop")
+                .is_some_and(|text| text.eq_ignore_ascii_case("true") || text == "1"),
+            reverse: field("type").is_some_and(|text| text.eq_ignore_ascii_case("reverse")),
+        })
+    }
+
+    pub(crate) fn skinning(&self) -> Arc<Skeleton> {
+        self.skinning
+            .get_or_init(|| {
+                Arc::new(Skeleton::new(
+                    self.skeleton.clone(),
+                    Clip { first: 0, last: 0 },
+                ))
+            })
+            .clone()
+    }
+
+    pub(crate) fn load(game: &GameDirectory, name: &str) -> Result<Self> {
         let directory = game.directory("RESOURCE/animation")?;
         let bytes = directory.read(&format!("{name}.ani"), 64 * 1024)?;
         let encoding = if std::str::from_utf8(&bytes).is_ok() {
@@ -37,8 +101,9 @@ impl CharacterAnimation {
             .context("missing animation filename in ANI")?;
         let skeleton = Animation::read(&directory.read(filename, 256 * 1024 * 1024)?)?;
         Ok(Self {
-            skeleton,
+            skeleton: Arc::new(skeleton),
             descriptor,
+            skinning: OnceCell::new(),
         })
     }
 }

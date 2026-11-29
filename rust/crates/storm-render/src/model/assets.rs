@@ -1,6 +1,6 @@
 use super::{
-    ModelVertex, RigMesh, RiggingConfig, RiggingStats, SailDamageSettings, SailPatch, SailShape,
-    SailWind, rigging, sails,
+    CharacterSkin, DynamicMesh, ModelVertex, RigMesh, RiggingConfig, RiggingStats,
+    SailDamageSettings, SailPatch, SailShape, SailWind, Skeleton, rigging, sails,
 };
 use crate::texture_paths::TexturePaths;
 use anyhow::{Context, Result, bail, ensure};
@@ -11,6 +11,7 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 use storm_formats::{
     TxHeader,
@@ -488,6 +489,26 @@ impl ModelAsset {
         )
     }
 
+    pub fn load_character(
+        path: &Path,
+        game: &Path,
+        texture_paths: &TexturePaths,
+        skeleton: Arc<Skeleton>,
+    ) -> Result<Self> {
+        let options = LoadOptions {
+            game_dir: Some(game.to_owned()),
+            crew: Some(0),
+            ..Default::default()
+        };
+        Self::load_impl(
+            path,
+            &options,
+            false,
+            Some(("characters/".into(), texture_paths.clone())),
+            Some(Overlay::Character(skeleton)),
+        )
+    }
+
     /// The native SAIL service owns a separate draw of cloth from the MODELR hierarchy.
     pub fn load_sails(
         path: &Path,
@@ -605,7 +626,7 @@ impl ModelAsset {
         if let Some(files) = &mut files {
             files.native = native;
         }
-        let allow_empty = overlay.is_some();
+        let allow_empty = overlay.is_some() && !matches!(overlay, Some(Overlay::Character(_)));
         let mut builder = Builder {
             asset: Self {
                 sail_damage: None,
@@ -726,6 +747,7 @@ impl ModelAsset {
 }
 
 enum Overlay {
+    Character(Arc<Skeleton>),
     Sails(SailDamageSettings),
     Ropes(storm_sim::rope::Settings, Rc<Texture>),
     Flags([u32; 2], Rc<Texture>),
@@ -868,10 +890,15 @@ impl Builder {
         );
         let model = Geometry::read(&read_asset_bytes(path)?)
             .with_context(|| format!("decode {}", path.display()))?;
-        ensure!(
-            model.buffers.iter().flatten().all(|v| v.skin.is_none()),
-            "animated geometry requires the crew animation loader"
-        );
+        let skeleton = if let Some(Overlay::Character(skeleton)) = &self.overlay {
+            Some(skeleton.clone())
+        } else {
+            ensure!(
+                model.buffers.iter().flatten().all(|v| v.skin.is_none()),
+                "animated geometry requires a character animation loader"
+            );
+            None
+        };
         let center = Vec3::from_array(model.header.bounds_center);
         let size = Vec3::from_array(model.header.bounds_size);
         // CalcRealBoxsize applies node translation to the header box, even
@@ -920,7 +947,7 @@ impl Builder {
             self.rigging.add(&model.labels, world, node);
         }
         let normals = world.inverse().transpose();
-        let include_body = self.overlay.is_none();
+        let include_body = self.overlay.is_none() || skeleton.is_some();
         for object in model.objects.iter().filter(|_| include_body) {
             if object.flags & 1 == 0 || object.triangle_count == 0 {
                 continue;
@@ -934,8 +961,9 @@ impl Builder {
                 object.vertex_count * std::mem::size_of::<ModelVertex>()
                     + object.triangle_count * 3 * std::mem::size_of::<u32>(),
             )?;
-            let vertices = model.buffers[object.buffer]
-                [object.first_vertex..object.first_vertex + object.vertex_count]
+            let source = &model.buffers[object.buffer]
+                [object.first_vertex..object.first_vertex + object.vertex_count];
+            let mut vertices: Vec<ModelVertex> = source
                 .iter()
                 .map(|v| ModelVertex {
                     position: world
@@ -950,6 +978,15 @@ impl Builder {
                     color: [1.0, 1.0, 1.0, 1.0],
                 })
                 .collect();
+            let dynamic = if let Some(skeleton) = &skeleton
+                && source.iter().any(|vertex| vertex.skin.is_some())
+            {
+                let skin = CharacterSkin::new(skeleton.clone(), source, world)?;
+                skin.deform(&mut vertices, 0.0)?;
+                Some(DynamicMesh::Character(skin))
+            } else {
+                None
+            };
             let indices = model.triangles
                 [object.first_triangle..object.first_triangle + object.triangle_count]
                 .iter()
@@ -963,7 +1000,7 @@ impl Builder {
                 sail: None,
                 rigging: None,
                 ship_node: Some(node.into()),
-                dynamic: None,
+                dynamic,
             });
         }
         if !self.single {
@@ -986,10 +1023,8 @@ impl Builder {
                     self.asset.sails += 1;
                 }
             }
-            for label in &model.labels {
-                if label.group == "geometry"
-                    && !matches!(label.name.as_str(), "path" | "fonar_night")
-                {
+            for label in model.child_labels() {
+                if !matches!(label.name.as_str(), "path" | "fonar_night") {
                     let name = format!("{stem}_{}.gm", label.name);
                     let child = find_child(path.parent().context("model has no parent")?, &name)?;
                     self.node(

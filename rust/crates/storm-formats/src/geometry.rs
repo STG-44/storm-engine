@@ -49,6 +49,8 @@ pub struct Geometry {
     pub textures: Vec<String>,
     pub materials: Vec<Material>,
     pub labels: Vec<Label>,
+    child_labels: Vec<usize>,
+    label_bones: Vec<i32>,
     pub objects: Vec<Object>,
     pub buffers: Vec<Vec<Vertex>>,
     /// Indices are local to each object's vertex range, as in DrawIndexedPrimitive.
@@ -108,6 +110,24 @@ fn string(blob: &[u8], offset: u32) -> Result<String, FormatError> {
 }
 
 impl Geometry {
+    /// MODELR finds the first case-insensitive "geometry" name in the
+    /// name table, then matches that exact name offset in label groups.
+    pub fn child_labels(&self) -> impl Iterator<Item = &Label> {
+        self.child_labels.iter().map(|&index| &self.labels[index])
+    }
+
+    /// Bind-pose matrix and first bone used by the native BLADE attachment.
+    pub fn attachment(&self, name: &str) -> Option<([f32; 16], usize)> {
+        let index = self
+            .labels
+            .iter()
+            .position(|label| label.name.eq_ignore_ascii_case(name))?;
+        Some((
+            self.labels[index].matrix,
+            usize::try_from(*self.label_bones.get(index)?).ok()?,
+        ))
+    }
+
     pub fn read(bytes: &[u8]) -> Result<Self, FormatError> {
         Self::read_impl(bytes, false).map(|(geometry, _)| geometry)
     }
@@ -126,8 +146,12 @@ impl Geometry {
             pos: GmHeader::SIZE,
         };
         let names = cursor.take(header.name_bytes as usize)?;
+        let mut child_group = None;
         for offset in cursor.take(header.names as usize * 4)?.chunks_exact(4) {
-            string(names, word(offset, 0))?;
+            let offset = word(offset, 0);
+            if string(names, offset)?.eq_ignore_ascii_case("geometry") {
+                child_group.get_or_insert(offset);
+            }
         }
         let textures = cursor
             .take(header.textures as usize * 4)?
@@ -164,12 +188,20 @@ impl Geometry {
             });
         }
         cursor.take(header.lights as usize * 80)?;
+        let mut child_labels = Vec::new();
+        let mut label_bones = Vec::new();
         let labels = cursor
             .take(header.labels as usize * 108)?
             .chunks_exact(108)
-            .map(|r| {
+            .enumerate()
+            .map(|(index, r)| {
+                let group = word(r, 0);
+                if Some(group) == child_group {
+                    child_labels.push(index);
+                }
+                label_bones.push(word(r, 19) as i32);
                 Ok(Label {
-                    group: string(names, word(r, 0))?,
+                    group: string(names, group)?,
                     name: string(names, word(r, 1))?,
                     matrix: floats(r, 3)?,
                 })
@@ -332,6 +364,8 @@ impl Geometry {
                 textures,
                 materials,
                 labels,
+                child_labels,
+                label_bones,
                 objects,
                 buffers,
                 triangles,
@@ -344,6 +378,32 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn child_labels_use_the_first_matching_name_offset() {
+        let mut bytes = vec![0; GmHeader::SIZE];
+        bytes[..4].copy_from_slice(b"50.1");
+        let names = b"GEOMETRY\0geometry\0child\0Saber_hand\0";
+        bytes[8..12].copy_from_slice(&(names.len() as u32).to_le_bytes());
+        bytes[12..16].copy_from_slice(&2_u32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&2_u32.to_le_bytes());
+        bytes.extend_from_slice(names);
+        bytes.extend([0_u32, 9].into_iter().flat_map(u32::to_le_bytes));
+        for (group, name) in [(9_u32, 24_u32), (0, 18)] {
+            let mut label = [0; 108];
+            label[..4].copy_from_slice(&group.to_le_bytes());
+            label[4..8].copy_from_slice(&name.to_le_bytes());
+            bytes.extend_from_slice(&label);
+        }
+        let gm = Geometry::read(&bytes).unwrap();
+        assert_eq!(gm.labels[0].name, "Saber_hand");
+        assert_eq!(
+            gm.child_labels()
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>(),
+            ["child"]
+        );
+    }
+
     fn cannon() -> Vec<u8> {
         std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

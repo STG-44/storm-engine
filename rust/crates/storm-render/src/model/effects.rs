@@ -1,7 +1,7 @@
 //! Deterministic billboard preview attached to original fireplace locators.
 use super::{
     ModelVertex, SailWind,
-    crew::CrewPatch,
+    crew::{CharacterSkin, CrewPatch},
     ship::{FirePoint, ShipAsset, ShipState},
 };
 use anyhow::{Result, ensure};
@@ -19,18 +19,20 @@ pub struct ParticlePatch {
 #[derive(Clone, Debug)]
 pub enum DynamicMesh {
     Crew(CrewPatch),
+    Character(CharacterSkin),
     Particles(ParticlePatch),
 }
 impl DynamicMesh {
     pub fn frame_vertex_count(&self, state: &ShipState, seconds: f32) -> Result<usize> {
         match self {
-            Self::Crew(_) => Ok(self.vertex_count()),
+            Self::Crew(_) | Self::Character(_) => Ok(self.vertex_count()),
             Self::Particles(p) => p.frame_vertex_count(state, seconds),
         }
     }
     pub fn vertex_count(&self) -> usize {
         match self {
             Self::Crew(c) => c.source.len(),
+            Self::Character(skin) => skin.len(),
             Self::Particles(p) => p.points.len() * p.per_point * 4,
         }
     }
@@ -40,6 +42,7 @@ impl DynamicMesh {
     pub fn visible(&self, state: &ShipState, seconds: f32) -> bool {
         match self {
             Self::Crew(_) => state.crew_visible,
+            Self::Character(_) => true,
             Self::Particles(patch) => state.native_fire.as_ref().map_or_else(
                 || patch.manual_preview() && state.fire_started.is_some_and(|t| seconds >= t),
                 |_| {
@@ -68,6 +71,7 @@ impl DynamicMesh {
         );
         match self {
             Self::Crew(c) => c.deform(out, seconds)?,
+            Self::Character(skin) => skin.deform(out, 0.0)?,
             Self::Particles(p) => p.deform(out, seconds, wind, eye, asset, state, None)?,
         }
         ensure!(

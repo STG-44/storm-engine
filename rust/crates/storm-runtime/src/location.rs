@@ -1,6 +1,7 @@
 //! Location-owned MODELR instances, GM locators and character navigation data.
 use crate::{GameDirectory, NativeHost, model::Models};
 use anyhow::{Context, Result, bail};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityMessage,
     LayerType, Message, ScriptScalar,
@@ -12,6 +13,15 @@ use storm_formats::{
 
 mod collision;
 pub(crate) use collision::LocationCollisions;
+
+#[derive(Clone, Default)]
+pub(crate) struct LocationNavigation(Rc<RefCell<BTreeMap<u64, Rc<LocationPatch>>>>);
+
+impl LocationNavigation {
+    pub(crate) fn patch(&self, location: EntityId) -> Option<Rc<LocationPatch>> {
+        self.0.borrow().get(&location.raw()).cloned()
+    }
+}
 
 const ADD_MODEL: i32 = 30100;
 const GET_MODEL: i32 = 30101;
@@ -32,6 +42,8 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
     let models = host.models.clone();
     let collisions = LocationCollisions::default();
     let factory_collisions = collisions.clone();
+    let navigation = LocationNavigation::default();
+    let factory_navigation = navigation.clone();
     if host.entities.register_class("location", move || {
         Ok(Box::new(Location {
             game: game.clone(),
@@ -41,12 +53,13 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
             groups: Vec::new(),
             model_path: String::new(),
             texture_path: String::new(),
-            patch: None,
+            navigation: factory_navigation.clone(),
             id: EntityId::INVALID,
             collisions: factory_collisions.clone(),
         }))
     })? {
         host.location_collisions = Some(collisions);
+        host.location_navigation = Some(navigation);
     }
     Ok(())
 }
@@ -54,6 +67,7 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
 struct Location {
     id: EntityId,
     collisions: LocationCollisions,
+    navigation: LocationNavigation,
     game: GameDirectory,
     models: Option<Models>,
     children: Vec<EntityId>,
@@ -61,7 +75,6 @@ struct Location {
     groups: Vec<Group>,
     model_path: String,
     texture_path: String,
-    patch: Option<LocationPatch>,
 }
 
 struct Group {
@@ -102,10 +115,7 @@ impl Location {
                 .objects
                 .iter()
                 .any(|object| object.flags & 1 != 0 && object.triangle_count != 0)
-                || geometry
-                    .labels
-                    .iter()
-                    .any(|label| label.group == "geometry")
+                || geometry.child_labels().next().is_some()
             {
                 models.load_into(id, &path, &self.texture_path)?;
             }
@@ -200,6 +210,7 @@ impl Entity for Location {
 
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
         self.collisions.remove(self.id);
+        self.navigation.0.borrow_mut().remove(&self.id.raw());
         for id in self.children.drain(..) {
             context.manager.erase(id);
         }
@@ -284,7 +295,10 @@ impl Entity for Location {
                     .and_then(|bytes| Ok(LocationPatch::read(&bytes)?));
                 match loaded {
                     Ok(patch) => {
-                        self.patch = Some(patch);
+                        self.navigation
+                            .0
+                            .borrow_mut()
+                            .insert(self.id.raw(), Rc::new(patch));
                         true
                     }
                     Err(error) => {
@@ -339,8 +353,9 @@ impl Entity for Location {
                             message.script_variable()?,
                         ];
                         let center = self
-                            .patch
-                            .as_ref()
+                            .navigation
+                            .patch(self.id)
+                            .as_deref()
                             .map_or([0.0; 3], LocationPatch::vertex_center);
                         for (output, value) in outputs.into_iter().zip(center) {
                             output.set(ScriptScalar::Float(value))?;

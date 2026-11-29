@@ -124,7 +124,12 @@ pub trait Host {
         Vec::new()
     }
     /// An isolated budget for a top-level event handler that initializes the game.
-    fn event_handler_instructions(&self, _event: &str, _function: &str) -> Option<u64> {
+    fn event_handler_instructions(
+        &self,
+        _event: &str,
+        _function: &str,
+        _message: Option<&storm_core::Message>,
+    ) -> Option<u64> {
         None
     }
     fn attribute_changed(

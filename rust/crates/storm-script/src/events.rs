@@ -425,7 +425,11 @@ impl Program {
             let saved_fuel = if depth == 0 {
                 execution
                     .host
-                    .event_handler_instructions(&name, &function)
+                    .event_handler_instructions(
+                        &name,
+                        &function,
+                        saved_message.and_then(|slot| execution.messages.get(slot)),
+                    )
                     .map(|instructions| std::mem::replace(&mut execution.fuel, instructions))
             } else {
                 None

@@ -48,6 +48,7 @@ pub struct NativeHost {
     pub(crate) seas: Option<crate::sea::Seas>,
     pub(crate) animals: Option<crate::animals::Animals>,
     pub(crate) location_collisions: Option<crate::location::LocationCollisions>,
+    pub(crate) location_navigation: Option<crate::location::LocationNavigation>,
     pub(crate) ships: Option<crate::ship::Ships>,
     pub(crate) ship_lights: Option<crate::ship_lights::ShipLights>,
     pub(crate) weather: Option<crate::weather::Weather>,
@@ -55,6 +56,7 @@ pub struct NativeHost {
     pub(crate) rain: Option<crate::rain::Rain>,
     pub(crate) lightning: Option<crate::lightning::Lightning>,
     pub(crate) character_animations: Option<crate::character_animation::CharacterAnimations>,
+    pub(crate) characters: Option<crate::character::Characters>,
     pub(crate) sun_glow: Option<crate::sun_glow::SunGlow>,
     pub(crate) astronomy: Option<crate::astronomy::Astronomy>,
     pub(crate) skies: Option<crate::sky::Skies>,
@@ -101,6 +103,7 @@ impl NativeHost {
             seas: None,
             animals: None,
             location_collisions: None,
+            location_navigation: None,
             coast_foams: None,
             ships: None,
             ship_lights: None,
@@ -109,6 +112,7 @@ impl NativeHost {
             rain: None,
             lightning: None,
             character_animations: None,
+            characters: None,
             sun_glow: None,
             astronomy: None,
             skies: None,
@@ -565,11 +569,22 @@ impl Host for NativeHost {
             .chain(interfaces.take_dialog_post(id))
             .collect()
     }
-    fn event_handler_instructions(&self, event: &str, function: &str) -> Option<u64> {
-        (self.script_source.is_some()
-            && event == "frame"
-            && matches!(function, "main_start" | "newgame_continue"))
-        .then_some(crate::config::GAME_LOADING_INSTRUCTIONS)
+    fn event_handler_instructions(
+        &self,
+        event: &str,
+        function: &str,
+        message: Option<&Message>,
+    ) -> Option<u64> {
+        self.script_source.as_ref()?;
+        let loading = match (event, function) {
+            ("frame", "main_start" | "newgame_continue") => true,
+            ("questdelayexit", "doquestdelayexit") => matches!(
+                message.and_then(|message| message.values().first()),
+                Some(storm_core::Value::String(quest)) if quest.eq_ignore_ascii_case("Sharlie_Start")
+            ),
+            _ => false,
+        };
+        loading.then_some(crate::config::GAME_LOADING_INSTRUCTIONS)
     }
     fn attribute_changed(
         &mut self,

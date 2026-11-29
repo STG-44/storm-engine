@@ -402,6 +402,7 @@ impl Entity for Actor {
                 ambient_light: None,
                 rig: None,
                 instances: None,
+                character_frame: None,
                 part,
             })
         };

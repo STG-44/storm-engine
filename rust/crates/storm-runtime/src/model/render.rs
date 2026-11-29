@@ -114,7 +114,12 @@ impl ModelScenes {
             let count = counts.entry(draw.part).or_default();
             *count += 1;
             ensure!(
-                *count <= 16,
+                *count
+                    <= if draw.part == DrawPart::Character {
+                        MAX_CONFIGURED_SCENES
+                    } else {
+                        16
+                    },
                 "runtime renderer supports at most 16 active draws for each model part"
             );
             ensure!(
@@ -122,6 +127,11 @@ impl ModelScenes {
                 "repeated model draw of the same part requires per-draw uniforms"
             );
             native_model_matrix(draw.matrix)?;
+            ensure!(
+                draw.character_frame
+                    .is_none_or(|frame| frame.is_finite() && frame >= 0.0),
+                "invalid native character frame"
+            );
             if let Some(matrices) = &draw.instances {
                 ensure!(
                     matrices.len() <= storm_render::model::MAX_MODEL_INSTANCES,
@@ -172,6 +182,9 @@ impl ModelScenes {
                 scene.set_native_instances(gpu, matrices)?;
             }
             scene.set_ambient_light(draw.ambient_light);
+            if let Some(frame) = draw.character_frame {
+                scene.set_character_frame(frame);
+            }
             if let Some(rig) = &draw.rig {
                 scene.set_ship_state(storm_render::model::ShipState {
                     native_rig: Some(rig.clone()),
@@ -186,7 +199,7 @@ impl ModelScenes {
         for (key, (owner, scene)) in previous {
             // The underlying model can stay live after its SAIL group is retired.
             let keep = match owner.part {
-                DrawPart::Body => live.contains(&owner.id),
+                DrawPart::Body | DrawPart::Character => live.contains(&owner.id),
                 DrawPart::MenuItem(..) => owner.asset.strong_count() > 0,
                 _ => false,
             };

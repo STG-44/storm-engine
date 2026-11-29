@@ -534,8 +534,22 @@ player alarm event still need integration with the native character actors.
 The original new-game replay passed `CreateAnimals` and initialized 17
 character groups in `My_Campus`. Saving the initialized table produced
 136 relation rows. The script VM supports `TestRef` for the character
-login checks. The original replay reaches `CreateCharacter` and stops
-when the script tries to create the unported native `Player` entity.
+login checks.
+
+`Player` and `NPCharacter` own a native MODELR, load the original
+character GM and ANI/AN data, and play named animation clips. Character
+teleportation uses the loaded locator and the nearest PTC surface in its
+grid cell. The character's sabers and pistol load the original Ammo
+models and use the first bone of their GM attachment locators. The
+script can switch the sabers between belt and hand. The GM hierarchy
+uses the first matching name-table entry for child geometry, preserving
+the separate equipment locators in models such as `Sharle_1.gm`.
+
+The scoped loading budget covers the original `Sharlie_Start` delayed
+quest, which iterates the full character roster on entry to `My_Campus`.
+The unchanged new-game scripts loaded `Sharle_1` with `man_A` and placed
+the player at `rld.loc2`, using the authored walk mesh for deck height.
+Character task routing, combat and the game camera remain pending.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.
