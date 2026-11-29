@@ -337,6 +337,7 @@ impl ParticlePatch {
             .zip(quad)
             {
                 *vertex = ModelVertex {
+                    uv1: [0.0; 2],
                     position: (center
                         + (right * (x * cos - y * sin) + up * (x * sin + y * cos)) * radius)
                         .to_array(),

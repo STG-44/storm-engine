@@ -21,7 +21,21 @@ use storm_formats::{
 mod particle_project;
 mod presentation;
 
+/// The original location material combines authored diffuse colors with up
+/// to two textures. The second stage indexes the GM's second UV set.
+#[derive(Clone, Copy)]
+pub struct LayeredLighting {
+    pub detail: Option<usize>,
+}
+
+#[derive(Clone, Default)]
+pub struct LocationLighting {
+    pub vertex_colors: String,
+    pub shadow_map: String,
+}
+
 pub struct Mesh {
+    pub lighting: Option<LayeredLighting>,
     pub ship_node: Option<String>,
     pub dynamic: Option<super::DynamicMesh>,
     pub vertices: Vec<ModelVertex>,
@@ -35,6 +49,7 @@ impl Mesh {
     pub fn sail(patch: SailPatch, texture: usize) -> Result<Self> {
         let ship_node = patch.origin.as_ref().map(|o| o.node.clone());
         Ok(Self {
+            lighting: None,
             vertices: patch.vertices(SailWind::default(), 0.0)?,
             indices: patch.indices(),
             texture,
@@ -114,6 +129,11 @@ fn logical(path: &Path) -> Result<String> {
 }
 
 fn find_child(root: &Path, name: &str) -> Result<PathBuf> {
+    find_optional_child(root, name)?
+        .with_context(|| format!("missing model file: {}", root.join(name).display()))
+}
+
+fn find_optional_child(root: &Path, name: &str) -> Result<Option<PathBuf>> {
     logical(Path::new(name))?;
     ensure!(
         !name.contains(['/', '\\']),
@@ -125,23 +145,33 @@ fn find_child(root: &Path, name: &str) -> Result<PathBuf> {
         .map(|e| e.path())
         .collect::<Vec<_>>();
     ensure!(
-        matches.len() == 1,
-        "missing or ambiguous model file: {}",
+        matches.len() <= 1,
+        "ambiguous model file: {}",
         root.join(name).display()
     );
-    let result = matches[0].canonicalize()?;
+    let Some(path) = matches.first() else {
+        return Ok(None);
+    };
+    let result = path.canonicalize()?;
     ensure!(
         result.starts_with(root.canonicalize()?),
         "model reference escapes its directory"
     );
-    Ok(result)
+    Ok(Some(result))
+}
+
+struct NativeTextures {
+    prefix: String,
+    paths: TexturePaths,
+    lighting: Option<LocationLighting>,
 }
 
 struct TextureFiles {
     root: PathBuf,
     paths: BTreeMap<String, PathBuf>,
     prefixes: Vec<String>,
-    native: Option<(String, TexturePaths)>,
+    native: Option<NativeTextures>,
+    model_dir: String,
 }
 impl TextureFiles {
     fn new(game: &Path, model: &Path, override_dir: Option<&Path>) -> Result<Self> {
@@ -158,14 +188,16 @@ impl TextureFiles {
         if let Some(dir) = override_dir {
             prefixes.push(logical(dir)?);
         }
-        if let Ok(relative) = model
+        let model_dir = model
             .parent()
             .context("model has no directory")?
             .strip_prefix(find_child(&resource, "MODELS")?)
-        {
-            let path = logical(relative)?;
+            .ok()
+            .map(logical)
+            .transpose()?;
+        if let Some(path) = &model_dir {
             prefixes.push(format!("{path}/hull1"));
-            prefixes.push(path);
+            prefixes.push(path.clone());
         }
         prefixes.extend(["ships".to_owned(), String::new()]);
         let mut paths = BTreeMap::new();
@@ -195,18 +227,26 @@ impl TextureFiles {
             paths,
             prefixes,
             native: None,
+            model_dir: model_dir.unwrap_or_default(),
         })
     }
     fn find(&self, name: &str) -> Result<PathBuf> {
         let name = name.replace('\\', "/");
         let mut name = logical(Path::new(&name))?;
-        if let Some((prefix, paths)) = &self.native {
-            ensure!(
-                !matches!(name.as_str(), "shadow.tga" | "shadow.tga.tx"),
-                "native shadow textures require the unported lighting path"
-            );
-            let requested = format!("{prefix}{name}");
-            return paths
+        if let Some(native) = &self.native {
+            let requested = if is_shadow(&name) {
+                let lighting = native
+                    .lighting
+                    .as_ref()
+                    .context("native shadow texture needs location lighting settings")?;
+                let preset = lighting.shadow_map.replace('\\', "/");
+                let preset = logical(Path::new(preset.trim_matches('/')))?;
+                format!("lighting/{preset}/{}/{name}", self.model_dir)
+            } else {
+                format!("{}{name}", native.prefix)
+            };
+            return native
+                .paths
                 .candidates(&requested)?
                 .into_iter()
                 .find_map(|candidate| self.paths.get(&candidate.file).cloned())
@@ -239,6 +279,38 @@ impl TextureFiles {
             self.root.display()
         )
     }
+}
+
+fn is_shadow(name: &str) -> bool {
+    name.eq_ignore_ascii_case("shadow.tga") || name.eq_ignore_ascii_case("shadow.tga.tx")
+}
+
+fn unpack_diffuse(argb: u32) -> [f32; 4] {
+    [16, 8, 0, 24].map(|shift| ((argb >> shift) & 255) as f32 / 255.0)
+}
+
+// The original COL file is just a list of ARGB dwords in GM buffer order.
+// A missing preset or mismatched count leaves the embedded diffuse colors.
+fn baked_colors(path: &Path, model: &Geometry, preset: &str) -> Result<Option<Vec<u8>>> {
+    let preset = preset.trim_start_matches(['/', '\\']);
+    if preset.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        !preset.contains(['/', '\\', ':', '\0']),
+        "invalid location color preset"
+    );
+    let stem = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .context("invalid model name")?;
+    let parent = path.parent().context("missing model directory")?;
+    let Some(path) = find_optional_child(parent, &format!("{stem}_{preset}.col"))? else {
+        return Ok(None);
+    };
+    let bytes = read_asset_bytes(&path)?;
+    let count = model.buffers.iter().map(Vec::len).sum::<usize>();
+    Ok((bytes.len() == count * 4).then_some(bytes))
 }
 
 impl ModelAsset {
@@ -327,6 +399,7 @@ impl ModelAsset {
                 rigging.vertices(SailWind::default(), 0.0, storm_sim::RigState::uniform(1.0))?;
             let indices = rigging.indices();
             asset.meshes.push(Mesh {
+                lighting: None,
                 vertices,
                 indices,
                 texture,
@@ -470,6 +543,32 @@ impl ModelAsset {
         texture_prefix: &str,
         texture_paths: &TexturePaths,
     ) -> Result<Self> {
+        Self::load_native_geometry(path, game, texture_prefix, texture_paths, None)
+    }
+
+    pub fn load_location_geometry(
+        path: &Path,
+        game: &Path,
+        texture_prefix: &str,
+        texture_paths: &TexturePaths,
+        lighting: &LocationLighting,
+    ) -> Result<Self> {
+        Self::load_native_geometry(
+            path,
+            game,
+            texture_prefix,
+            texture_paths,
+            Some(lighting.clone()),
+        )
+    }
+
+    fn load_native_geometry(
+        path: &Path,
+        game: &Path,
+        texture_prefix: &str,
+        texture_paths: &TexturePaths,
+        lighting: Option<LocationLighting>,
+    ) -> Result<Self> {
         let prefix = texture_prefix.replace('\\', "/").to_ascii_lowercase();
         if !prefix.is_empty() {
             logical(Path::new(prefix.trim_end_matches('/')))?;
@@ -484,7 +583,11 @@ impl ModelAsset {
             path,
             &options,
             false,
-            Some((prefix, texture_paths.clone())),
+            Some(NativeTextures {
+                prefix,
+                paths: texture_paths.clone(),
+                lighting,
+            }),
             None,
         )
     }
@@ -504,7 +607,11 @@ impl ModelAsset {
             path,
             &options,
             false,
-            Some(("characters/".into(), texture_paths.clone())),
+            Some(NativeTextures {
+                prefix: "characters/".into(),
+                paths: texture_paths.clone(),
+                lighting: None,
+            }),
             Some(Overlay::Character(skeleton)),
         )
     }
@@ -525,7 +632,11 @@ impl ModelAsset {
             path,
             &options,
             false,
-            Some((String::new(), texture_paths.clone())),
+            Some(NativeTextures {
+                prefix: String::new(),
+                paths: texture_paths.clone(),
+                lighting: None,
+            }),
             Some(Overlay::Sails(damage)),
         )
     }
@@ -585,7 +696,7 @@ impl ModelAsset {
         path: &Path,
         options: &LoadOptions,
         preview: bool,
-        native: Option<(String, TexturePaths)>,
+        native: Option<NativeTextures>,
         overlay: Option<Overlay>,
     ) -> Result<Self> {
         ensure!(
@@ -821,6 +932,7 @@ impl Builder {
             rigging.vertices(SailWind::default(), 0.0, storm_sim::RigState::uniform(1.0))?;
         let indices = rigging.indices();
         self.asset.meshes.push(Mesh {
+            lighting: None,
             vertices,
             indices,
             texture,
@@ -948,24 +1060,63 @@ impl Builder {
         }
         let normals = world.inverse().transpose();
         let include_body = self.overlay.is_none() || skeleton.is_some();
+        let location_lighting = self
+            .files
+            .as_ref()
+            .and_then(|files| files.native.as_ref())
+            .and_then(|native| native.lighting.as_ref());
+        let location_material = location_lighting.is_some();
+        let colors = location_lighting
+            .map(|lighting| baked_colors(path, &model, &lighting.vertex_colors))
+            .transpose()?
+            .flatten();
+
         for object in model.objects.iter().filter(|_| include_body) {
             if object.flags & 1 == 0 || object.triangle_count == 0 {
                 continue;
             }
             let mat = &model.materials[object.material];
-            let texture = match mat.texture {
+            let base = if location_material {
+                mat.texture_stages[0]
+            } else {
+                mat.texture
+            };
+            let texture = match base {
                 Some(i) => self.texture(&model.textures[i])?,
                 None => 0,
             };
+            let detail = if location_material {
+                mat.texture_stages[1]
+                    .map(|i| self.texture(&model.textures[i]))
+                    .transpose()?
+            } else {
+                None
+            };
+            let lighting = (colors.is_some()
+                || detail.is_some()
+                || base.is_some_and(|i| location_material && is_shadow(&model.textures[i])))
+            .then_some(LayeredLighting { detail });
             self.reserve(
                 object.vertex_count * std::mem::size_of::<ModelVertex>()
                     + object.triangle_count * 3 * std::mem::size_of::<u32>(),
             )?;
             let source = &model.buffers[object.buffer]
                 [object.first_vertex..object.first_vertex + object.vertex_count];
+            if detail.is_some() {
+                ensure!(
+                    source.iter().all(|v| v.uv1.is_some()),
+                    "second location material stage without a second UV set"
+                );
+            }
+            let first_color = model.buffers[..object.buffer]
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>()
+                + object.first_vertex;
             let mut vertices: Vec<ModelVertex> = source
                 .iter()
-                .map(|v| ModelVertex {
+                .enumerate()
+                .map(|(index, v)| ModelVertex {
                     position: world
                         .transform_point3(Vec3::from_array(v.position))
                         .to_array(),
@@ -974,8 +1125,17 @@ impl Builder {
                         .normalize_or_zero()
                         .to_array(),
                     uv: v.uv,
-                    // Lighting is recomputed in this preview; COL lighting is not loaded yet.
-                    color: [1.0, 1.0, 1.0, 1.0],
+                    uv1: v.uv1.unwrap_or(v.uv),
+                    color: if let Some(colors) = &colors {
+                        let start = (first_color + index) * 4;
+                        unpack_diffuse(u32::from_le_bytes(
+                            colors[start..start + 4].try_into().unwrap(),
+                        ))
+                    } else if lighting.is_some() {
+                        v.color
+                    } else {
+                        [1.0; 4]
+                    },
                 })
                 .collect();
             let dynamic = if let Some(skeleton) = &skeleton
@@ -994,6 +1154,7 @@ impl Builder {
                 .map(|&i| u32::from(i))
                 .collect();
             self.asset.meshes.push(Mesh {
+                lighting,
                 vertices,
                 indices,
                 texture,

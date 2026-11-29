@@ -37,6 +37,8 @@ impl LocationNavigation {
     }
 }
 
+use storm_render::model::LocationLighting;
+
 const ADD_MODEL: i32 = 30100;
 const GET_MODEL: i32 = 30101;
 const SET_MODEL_LOCATOR: i32 = 30110;
@@ -69,6 +71,7 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
             groups: Vec::new(),
             model_path: String::new(),
             texture_path: String::new(),
+            lighting: LocationLighting::default(),
             navigation: factory_navigation.clone(),
             state: Rc::new(RefCell::new(LocationState {
                 patch: None,
@@ -97,6 +100,7 @@ struct Location {
     groups: Vec<Group>,
     model_path: String,
     texture_path: String,
+    lighting: LocationLighting,
 }
 
 struct Group {
@@ -140,7 +144,7 @@ impl Location {
                 .any(|object| object.flags & 1 != 0 && object.triangle_count != 0)
                 || geometry.child_labels().next().is_some()
             {
-                models.load_into(id, &path, &self.texture_path)?;
+                models.load_location_into(id, &path, &self.texture_path, &self.lighting)?;
                 if technique.eq_ignore_ascii_case("LocationWindows") {
                     models.set_location_windows(id)?;
                 }
@@ -261,10 +265,12 @@ impl Entity for Location {
                 self.texture_path = prefix(message.string()?);
                 true
             }
-            LIGHT_PATH | SHADOW_PATH => {
-                // The current renderer uses GM materials and ambient light.
-                // The authored COL/lightmap passes are independent of model loading.
-                message.string()?;
+            LIGHT_PATH => {
+                self.lighting.vertex_colors = message.string()?.to_owned();
+                true
+            }
+            SHADOW_PATH => {
+                self.lighting.shadow_map = message.string()?.to_owned();
                 true
             }
             ADD_MODEL => {

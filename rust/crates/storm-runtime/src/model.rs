@@ -195,19 +195,48 @@ impl Models {
         name: &str,
         prefix: &str,
     ) -> Result<(PathBuf, Rc<ModelAsset>)> {
+        self.load_geometry_with_lighting(name, prefix, None)
+    }
+
+    fn load_geometry_with_lighting(
+        &self,
+        name: &str,
+        prefix: &str,
+        lighting: Option<&storm_render::model::LocationLighting>,
+    ) -> Result<(PathBuf, Rc<ModelAsset>)> {
         let path = self.0.game.resolve(&format!("RESOURCE/MODELS/{name}.gm"))?;
         let paths = self
             .0
             .texture_paths
             .try_borrow()
             .context("reentrant renderer texture paths")?;
-        let asset = ModelAsset::load_geometry_with_paths(&path, self.0.game.root(), prefix, &paths)
-            .with_context(|| format!("load native MODELR geometry {name}"))?;
+        let asset = match lighting {
+            Some(lighting) => ModelAsset::load_location_geometry(
+                &path,
+                self.0.game.root(),
+                prefix,
+                &paths,
+                lighting,
+            ),
+            None => ModelAsset::load_geometry_with_paths(&path, self.0.game.root(), prefix, &paths),
+        }
+        .with_context(|| format!("load native MODELR geometry {name}"))?;
         Ok((path, Rc::new(asset)))
     }
 
     pub(crate) fn load_into(&self, id: EntityId, name: &str, prefix: &str) -> Result<()> {
         let (path, asset) = self.load_geometry(name, prefix)?;
+        self.set_asset(id, asset, Some(path))
+    }
+
+    pub(crate) fn load_location_into(
+        &self,
+        id: EntityId,
+        name: &str,
+        prefix: &str,
+        lighting: &storm_render::model::LocationLighting,
+    ) -> Result<()> {
+        let (path, asset) = self.load_geometry_with_lighting(name, prefix, Some(lighting))?;
         self.set_asset(id, asset, Some(path))
     }
 

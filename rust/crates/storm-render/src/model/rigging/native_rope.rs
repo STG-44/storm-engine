@@ -28,6 +28,7 @@ impl NativeRope {
         };
         for (out, v) in out.iter_mut().zip(self.geometry.vertices(pose)) {
             *out = ModelVertex {
+                uv1: [0.0; 2],
                 position: reflect_z(v.position.to_array()),
                 normal: reflect_z(v.normal.to_array()),
                 uv: v.uv,

@@ -274,6 +274,7 @@ impl CrewPatch {
             let position = Vec3::from_array(source.position);
             let normal = Vec3::from_array(source.normal);
             *dest = ModelVertex {
+                uv1: [0.0; 2],
                 position: placement
                     .transform_point3(
                         a.transform_point3(position) * w + b.transform_point3(position) * (1.0 - w),

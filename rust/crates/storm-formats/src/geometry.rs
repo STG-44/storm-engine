@@ -7,6 +7,7 @@ pub struct Vertex {
     pub normal: [f32; 3],
     pub color: [f32; 4],
     pub uv: [f32; 2],
+    pub uv1: Option<[f32; 2]>,
     pub skin: Option<Skin>,
 }
 
@@ -21,6 +22,7 @@ pub struct Material {
     pub name: String,
     pub diffuse: f32,
     pub texture: Option<usize>,
+    pub texture_stages: [Option<usize>; 2],
 }
 
 #[derive(Debug)]
@@ -166,6 +168,7 @@ impl Geometry {
             string(names, word(r, 0))?;
             let coefficients = floats::<4>(r, 2)?;
             let mut texture = None;
+            let mut texture_stages = [None; 2];
             for slot in 0..4 {
                 let kind = word(r, 6 + slot);
                 if kind > 2 {
@@ -176,6 +179,9 @@ impl Geometry {
                     if index >= textures.len() {
                         return Err(FormatError("GM material texture index out of bounds"));
                     }
+                    if let Some(stage) = texture_stages.get_mut(slot) {
+                        *stage = Some(index);
+                    }
                     if kind == 1 && texture.is_none() {
                         texture = Some(index);
                     }
@@ -185,6 +191,7 @@ impl Geometry {
                 name: string(names, word(r, 1))?,
                 diffuse: coefficients[0],
                 texture,
+                texture_stages,
             });
         }
         cursor.take(header.lights as usize * 80)?;
@@ -274,6 +281,9 @@ impl Geometry {
                     position: floats(vertex, 0)?,
                     normal: floats(vertex, normal)?,
                     uv: floats(vertex, uv_offset)?,
+                    uv1: (vertex.len() >= (uv_offset + 4) * 4)
+                        .then(|| floats(vertex, uv_offset + 2))
+                        .transpose()?,
                     skin,
                     color: [
                         ((color >> 16) & 255) as f32 / 255.0,

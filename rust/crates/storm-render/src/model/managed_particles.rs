@@ -66,6 +66,7 @@ impl ModelAsset {
         );
         for patch in patches {
             self.meshes.push(Mesh {
+                lighting: None,
                 vertices: Vec::new(),
                 indices: Vec::new(),
                 texture,
@@ -102,6 +103,7 @@ impl ModelScene {
         );
         for patch in patches {
             self.meshes.push(DrawMesh {
+                lighting: None,
                 damage_mask: 0,
                 native_topology: false,
                 normal_count: 0,

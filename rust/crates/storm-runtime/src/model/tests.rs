@@ -1530,6 +1530,137 @@ fn location_techniques_change_the_pixels_of_an_existing_model() -> Result<()> {
     Ok(())
 }
 
+fn layered_location_fixture() -> Result<Files> {
+    let files = fixture()?;
+    let resource = files.0.join("RESOURCE");
+    let folder = resource.join("MODELS/Locations/Port");
+    std::fs::create_dir_all(&folder)?;
+    let source = std::fs::read(resource.join("MODELS/root_yard.gm"))?;
+    let mut header = source[..72].to_vec();
+    let names_end = 72 + word(&header, 2);
+    let textures = names_end + word(&header, 3) * 4;
+    assert_eq!(
+        (word(&header, 4), word(&header, 5), word(&header, 10)),
+        (1, 1, 1)
+    );
+    let materials = textures + 4;
+    let objects = materials + 56;
+    let buffers = objects
+        + 80 * word(&header, 6)
+        + 108 * word(&header, 7)
+        + 104 * word(&header, 8)
+        + 6 * word(&header, 9);
+    let vertex_data = buffers + 8;
+    assert_eq!(word(&source[buffers..], 0), 0);
+    let vertex_count = word(&source[buffers..], 1) / 36;
+
+    let shadow_name = b"Shadow.tga\0";
+    let name_offset = word(&header, 2);
+    set(&mut header, 2, name_offset + shadow_name.len());
+    set(&mut header, 4, 2);
+    let mut material = source[materials..objects].to_vec();
+    set(&mut material, 7, 2);
+    set(&mut material, 11, 1);
+    let mut gm = header;
+    gm.extend_from_slice(&source[72..names_end]);
+    gm.extend_from_slice(shadow_name);
+    gm.extend_from_slice(&source[names_end..materials]);
+    gm.extend_from_slice(&(name_offset as u32).to_le_bytes());
+    gm.extend_from_slice(&material);
+    gm.extend_from_slice(&source[objects..buffers]);
+    gm.extend_from_slice(&1u32.to_le_bytes());
+    gm.extend_from_slice(&((vertex_count * 44) as u32).to_le_bytes());
+    let vertex_end = vertex_data + vertex_count * 36;
+    for vertex in source[vertex_data..vertex_end].chunks_exact(36) {
+        gm.extend_from_slice(vertex);
+        gm.extend_from_slice(&0.75_f32.to_le_bytes());
+        gm.extend_from_slice(&0.5_f32.to_le_bytes());
+    }
+    gm.extend_from_slice(&source[vertex_end..]);
+    std::fs::write(folder.join("Town.gm"), gm)?;
+    std::fs::write(
+        folder.join("town_DAY14.COL"),
+        [128, 128, 128, 255].repeat(vertex_count),
+    )?;
+    let shadow_dir = resource.join("Textures/LIGHTING/Day4/Locations/Port");
+    std::fs::create_dir_all(&shadow_dir)?;
+    let mut shadow = [0u32, 2, 1, 1, 21, 8].map(u32::to_le_bytes).concat();
+    shadow.extend([255, 255, 255, 255, 64, 64, 64, 255]);
+    std::fs::write(shadow_dir.join("SHADOW.tga.tx"), shadow)?;
+
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc;
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"ls",30140,"locations\Port");
+            SendMessage(loc,"ls",30142,"Day14");
+            SendMessage(loc,"ls",30143,"day4");
+            SendMessage(loc,"lssl",30100,"town","",20);
+        }
+    "#,
+    )?;
+    Ok(files)
+}
+
+fn load_layered_location(files: &Files) -> Result<(Vec<Draw>, Vec<EntityId>)> {
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    Ok((models.take_draws()?, models.live_ids()?))
+}
+
+#[test]
+fn native_location_uses_authored_shadow_directory_uv_and_diffuse_colors() -> Result<()> {
+    let fixture = layered_location_fixture()?;
+    let (draws, _) = load_layered_location(&fixture)?;
+    let [town] = &draws[..] else {
+        anyhow::bail!("town model did not load")
+    };
+    let mesh = &town.asset.meshes[0];
+    let detail = mesh
+        .lighting
+        .context("native material")?
+        .detail
+        .context("shadow texture")?;
+    assert_eq!(
+        town.asset.textures[detail].mips[0].rgba,
+        [255, 255, 255, 255, 64, 64, 64, 255]
+    );
+    assert!(mesh.vertices.iter().all(|v| {
+        v.uv1 == [0.75, 0.5] && v.color == [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]
+    }));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native GPU or software Vulkan"]
+fn native_location_blends_second_uv_shadow_with_col_on_the_gpu() -> Result<()> {
+    let files = layered_location_fixture()?;
+    let (draws, live) = load_layered_location(&files)?;
+    let instance = storm_render::create_instance(wgpu::Backends::PRIMARY)?;
+    let gpu = pollster::block_on(storm_render::Gpu::request(&instance, None))?;
+    let mut scenes = ModelScenes::default();
+    scenes.prepare(&gpu, &draws, &live)?;
+    let picture = scenes.offscreen(&gpu, 320, 240, 0.0)?;
+    let correct = picture
+        .rgba
+        .chunks_exact(4)
+        .filter(|pixel| (127..=130).contains(&pixel[0]) && pixel[1..] == [0, 0, 255])
+        .count();
+    assert!(
+        correct > 100,
+        "expected encoded half-red from two MODULATE2X stages, counted {correct} pixels"
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires a native GPU or software Vulkan"]
 fn authored_location_windows_blend_low_alpha_over_opaque_models() -> Result<()> {

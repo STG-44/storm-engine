@@ -50,7 +50,9 @@ mod presentation_tests;
 mod tests;
 use crate::Gpu;
 use anyhow::{Context, Result, ensure};
-pub use assets::{LoadOptions, Mesh, ModelAsset, read_asset_bytes};
+pub use assets::{
+    LayeredLighting, LoadOptions, LocationLighting, Mesh, ModelAsset, read_asset_bytes,
+};
 use glam::{Mat4, Vec3};
 pub use sails::{SailOrigin, SailPatch, SailShape, SailWind};
 use wgpu::util::DeviceExt;
@@ -83,8 +85,8 @@ pub const OCEAN_SHADER: &str = concat!(
     include_str!("ocean.wgsl")
 );
 
-const MODEL_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4];
+const MODEL_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,9=>Float32x2];
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -93,6 +95,7 @@ pub struct ModelVertex {
     pub normal: [f32; 3],
     pub uv: [f32; 2],
     pub color: [f32; 4],
+    pub uv1: [f32; 2],
 }
 
 /// GM vertices already use the renderer's Z reflection. Conjugate the original
@@ -517,7 +520,13 @@ impl ObjectUniform {
         }
     }
     fn native_normals(mut self, enabled: bool) -> Self {
-        self.damage[2] = u32::from(enabled);
+        self.damage[2] |= u32::from(enabled);
+        self
+    }
+    fn baked_lighting(mut self, lighting: Option<LayeredLighting>) -> Self {
+        if let Some(lighting) = lighting {
+            self.damage[2] |= 2 | (u32::from(lighting.detail.is_some()) << 2);
+        }
         self
     }
 }
@@ -561,6 +570,7 @@ struct DrawMesh {
     indices: wgpu::Buffer,
     count: u32,
     texture: usize,
+    lighting: Option<LayeredLighting>,
     sail: Option<(SailPatch, Vec<ModelVertex>)>,
     rigging: Option<(RigMesh, Vec<ModelVertex>)>,
     rigging_culled: bool,
@@ -668,6 +678,14 @@ pub(crate) fn upload_texture(
     gpu: &Gpu,
     source: &storm_formats::texture::Texture,
 ) -> Result<wgpu::TextureView> {
+    Ok(upload_texture_storage(gpu, source, &[])?.create_view(&Default::default()))
+}
+
+fn upload_texture_storage(
+    gpu: &Gpu,
+    source: &storm_formats::texture::Texture,
+    view_formats: &[wgpu::TextureFormat],
+) -> Result<wgpu::Texture> {
     let h = source.header;
     ensure!(
         h.width <= gpu.device.limits().max_texture_dimension_2d
@@ -686,7 +704,7 @@ pub(crate) fn upload_texture(
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
+        view_formats,
     });
     for (level, mip) in source.mips.iter().enumerate() {
         gpu.queue.write_texture(
@@ -709,7 +727,7 @@ pub(crate) fn upload_texture(
             },
         );
     }
-    Ok(texture.create_view(&Default::default()))
+    Ok(texture)
 }
 
 fn model_camera_group(
@@ -946,7 +964,6 @@ impl ModelScene {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let mut textures = Vec::new();
         let flag_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Flag atlas sampler without cross-cell mip bleeding"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -971,42 +988,101 @@ impl ModelScene {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        for (texture_id, source) in asset.textures.iter().enumerate() {
-            let is_flag = asset
-                .meshes
-                .iter()
-                .any(|m| m.texture == texture_id && matches!(m.rigging, Some(RigMesh::Flag(_))));
-            let view = upload_texture(gpu, source)?;
-            textures.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Model material"),
-                layout: &texture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(if is_flag {
-                            &flag_sampler
-                        } else {
-                            &sampler
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&mask_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&hole_sampler),
-                    },
-                ],
-            }));
+        let baked_format = wgpu::TextureFormat::Rgba8Unorm;
+        let baked_ids = asset
+            .meshes
+            .iter()
+            .filter_map(|mesh| {
+                mesh.lighting
+                    .map(|lighting| (mesh.texture, lighting.detail))
+            })
+            .flat_map(|(base, detail)| std::iter::once(base).chain(detail))
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut views = Vec::new();
+        let mut baked_views = std::collections::BTreeMap::new();
+        for (index, source) in asset.textures.iter().enumerate() {
+            let baked = baked_ids.contains(&index);
+            let allowed = [baked_format];
+            let texture = upload_texture_storage(gpu, source, if baked { &allowed } else { &[] })?;
+            views.push(texture.create_view(&Default::default()));
+            if baked {
+                baked_views.insert(
+                    index,
+                    texture.create_view(&wgpu::TextureViewDescriptor {
+                        format: Some(baked_format),
+                        ..Default::default()
+                    }),
+                );
+            }
+        }
+        let make_material =
+            |texture_id: usize, base: &wgpu::TextureView, auxiliary: &wgpu::TextureView| {
+                let is_flag = asset.meshes.iter().any(|mesh| {
+                    mesh.texture == texture_id && matches!(mesh.rigging, Some(RigMesh::Flag(_)))
+                });
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Model material"),
+                    layout: &texture_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(base),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(if is_flag {
+                                &flag_sampler
+                            } else {
+                                &sampler
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(auxiliary),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&hole_sampler),
+                        },
+                    ],
+                })
+            };
+        let mut textures = views
+            .iter()
+            .enumerate()
+            .map(|(index, view)| make_material(index, view, &mask_view))
+            .collect::<Vec<_>>();
+        let mut layered_textures = std::collections::BTreeMap::new();
+        for mesh in &asset.meshes {
+            if let Some(lighting) = mesh.lighting {
+                ensure!(
+                    mesh.sail.is_none(),
+                    "location lighting cannot share a sail material"
+                );
+                let base = baked_views
+                    .get(&mesh.texture)
+                    .context("invalid location base texture")?;
+                let detail = lighting
+                    .detail
+                    .map(|index| {
+                        baked_views
+                            .get(&index)
+                            .context("invalid location detail texture")
+                    })
+                    .transpose()?
+                    .unwrap_or(&mask_view);
+                layered_textures
+                    .entry((mesh.texture, lighting.detail))
+                    .or_insert_with(|| {
+                        let index = textures.len();
+                        textures.push(make_material(mesh.texture, base, detail));
+                        index
+                    });
+            }
         }
         let depth = Some(opaque_depth());
         let target = Some(wgpu::ColorTargetState {
@@ -1157,7 +1233,7 @@ impl ModelScene {
                 "model buffer exceeds GPU limit"
             );
             ensure!(
-                source.indices.len() <= u32::MAX as usize && source.texture < textures.len(),
+                source.indices.len() <= u32::MAX as usize && source.texture < views.len(),
                 "invalid model draw"
             );
             meshes.push(DrawMesh {
@@ -1188,7 +1264,10 @@ impl ModelScene {
                         },
                 }),
                 count: source.indices.len() as u32,
-                texture: source.texture,
+                texture: source.lighting.map_or(source.texture, |lighting| {
+                    layered_textures[&(source.texture, lighting.detail)]
+                }),
+                lighting: source.lighting,
                 sail: source.sail.clone().map(|s| (s, source.vertices.clone())),
                 rigging: source.rigging.clone().map(|r| (r, source.vertices.clone())),
                 rigging_culled: false,
@@ -2086,7 +2165,7 @@ impl ModelScene {
                     self.ship_state.sail_holes.get(&i).copied().unwrap_or(0),
                     mesh.sail.as_ref().is_some_and(|(p, _)| p.is_triangle()),
                     self.ambient,
-                ).native_normals(self.model_root.is_some()),
+                ).native_normals(self.model_root.is_some()).baked_lighting(mesh.lighting),
             ));
         }
         gpu.queue

@@ -5,10 +5,12 @@ use super::*;
 fn static_instances_render_each_placement_and_can_be_hidden() -> Result<()> {
     let mut asset = ModelAsset::sail_demo()?;
     asset.meshes = vec![assets::Mesh {
+        lighting: None,
         ship_node: None,
         dynamic: None,
         vertices: [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]]
             .map(|position| ModelVertex {
+                uv1: [0.0; 2],
                 position,
                 normal: [0.0, 0.0, 1.0],
                 uv: [0.5; 2],
@@ -886,6 +888,7 @@ fn displaced_water_depth_occludes_a_submerged_surface() {
         .chunks_exact_mut(4)
         .for_each(|p| p.copy_from_slice(&[255, 0, 0, 255]));
     asset.meshes = vec![Mesh {
+        lighting: None,
         vertices: [
             [-1.0, 0.0, -1.0],
             [1.0, 0.0, -1.0],
@@ -893,6 +896,7 @@ fn displaced_water_depth_occludes_a_submerged_surface() {
             [-1.0, 0.0, 1.0],
         ]
         .map(|position| ModelVertex {
+            uv1: [0.0; 2],
             position,
             normal: [0.0, 1.0, 0.0],
             uv: [0.0; 2],

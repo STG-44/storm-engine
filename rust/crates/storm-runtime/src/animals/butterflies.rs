@@ -257,6 +257,7 @@ fn normalized([x, z]: [f32; 2]) -> Option<[f32; 2]> {
 
 pub(super) fn wing_asset(texture: Texture) -> ModelAsset {
     let mesh = Mesh {
+        lighting: None,
         ship_node: None,
         dynamic: None,
         vertices: [
@@ -266,6 +267,7 @@ pub(super) fn wing_asset(texture: Texture) -> ModelAsset {
             ([0.0, 0.0, -SIDE], [1.0, 0.0]),
         ]
         .map(|(position, uv)| ModelVertex {
+            uv1: [0.0; 2],
             position,
             uv,
             normal: [0.0, 1.0, 0.0],

@@ -67,6 +67,7 @@ impl Fixture {
             asset,
             files: Some(TextureFiles {
                 native: None,
+                model_dir: String::new(),
                 root,
                 paths,
                 prefixes: vec!["ships/override".into(), String::new()],

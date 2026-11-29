@@ -86,6 +86,7 @@ impl ModelAsset {
         let (lines, _, _) = collector.build(&patches, &RiggingConfig::default())?;
         let rig = RigMesh::Ropes(lines);
         self.meshes.push(Mesh {
+            lighting: None,
             vertices: rig.vertices(SailWind::default(), 0.0, RigState::default())?,
             indices: rig.indices(),
             rigging: Some(rig),
@@ -217,6 +218,7 @@ impl ModelAsset {
                 let offset = vertices.len() as u32;
                 for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     vertices.push(ModelVertex {
+                        uv1: [0.0; 2],
                         position: (center + (normal + a * u + b * v) * size * 0.5).to_array(),
                         normal: normal.to_array(),
                         uv: [(u + 1.0) * 0.5, (v + 1.0) * 0.5],
@@ -240,6 +242,7 @@ impl ModelAsset {
         ] {
             let (vertices, indices) = box_data(center, size);
             builder.asset.meshes.push(Mesh {
+                lighting: None,
                 vertices,
                 indices,
                 texture: 1,
@@ -252,6 +255,7 @@ impl ModelAsset {
         let (vertices, _) = box_data(Vec3::new(0.0, 0.5, 0.0), Vec3::new(8.0, 1.0, 9.0));
         for face in 0..6 {
             builder.asset.meshes.push(Mesh {
+                lighting: None,
                 vertices: vertices[face * 4..face * 4 + 4].to_vec(),
                 indices: vec![0, 1, 2, 0, 2, 3],
                 texture: 1,
@@ -303,6 +307,7 @@ impl ModelAsset {
                 normal: v.normal,
                 color: [1.0; 4],
                 uv: v.uv,
+                uv1: None,
                 skin: Some(Skin {
                     bones: [bone, bone],
                     weight: 1.0,
@@ -488,6 +493,7 @@ impl Builder {
             &self.asset.ship_state,
         )?;
         self.asset.meshes.push(Mesh {
+            lighting: None,
             vertices,
             indices,
             texture,

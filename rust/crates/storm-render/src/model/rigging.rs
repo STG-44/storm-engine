@@ -476,6 +476,7 @@ impl RopeLine {
                 let angle = std::f32::consts::TAU * s as f32 / SIDES as f32;
                 let normal = side * angle.cos() + other * angle.sin();
                 out[ring * SIDES + s] = ModelVertex {
+                    uv1: [0.0; 2],
                     position: (center + normal * self.radius).to_array(),
                     normal: normal.to_array(),
                     uv: [s as f32 / SIDES as f32, t * self.length / 0.2],
@@ -662,6 +663,7 @@ impl FlagPatch {
                 - Vec3::Y * (width * 0.2 * (1.0 - strength) * u * u)
                 + normal * (width * 0.12 * strength * u * wave);
             *vertex = ModelVertex {
+                uv1: [0.0; 2],
                 position: position.to_array(),
                 normal: [0.0; 3],
                 uv: [

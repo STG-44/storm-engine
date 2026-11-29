@@ -16,6 +16,7 @@ struct Output {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) world_position: vec3<f32>,
+    @location(4) uv1: vec2<f32>,
 }
 
 @vertex fn vertex_main(
@@ -23,8 +24,9 @@ struct Output {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
+    @location(9) uv1: vec2<f32>,
 ) -> Output {
-    return model_vertex(position, normal, uv, color, object.matrix);
+    return model_vertex(position, normal, uv, uv1, color, object.matrix);
 }
 
 @vertex fn instanced_vertex(
@@ -37,16 +39,17 @@ struct Output {
     @location(6) vz: vec4<f32>,
     @location(7) translation: vec4<f32>,
     @location(8) atlas: vec4<f32>,
+    @location(9) uv1: vec2<f32>,
 ) -> Output {
-    return model_vertex(position, normal, uv * atlas.xy + atlas.zw, color, mat4x4(vx, vy, vz, translation) * object.matrix);
+    return model_vertex(position, normal, uv * atlas.xy + atlas.zw, uv1, color, mat4x4(vx, vy, vz, translation) * object.matrix);
 }
 
-fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, color:vec4<f32>, matrix:mat4x4<f32>) -> Output {
+fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, uv1:vec2<f32>, color:vec4<f32>, matrix:mat4x4<f32>) -> Output {
     var output: Output;
     let world_position = matrix * vec4(position, 1.0);
     output.clip = camera.view_projection * world_position;
     output.normal = (matrix * vec4(normal, 0.0)).xyz;
-    if (object.damage.z != 0u) {
+    if ((object.damage.z & 1u) != 0u) {
         // Runtime MODELR roots may include nonuniform scale/shear. Cofactors
         // give the inverse-transpose direction without division before the
         // fragment normalizes it. Preview paths retain their preceding math.
@@ -57,12 +60,13 @@ fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, color:vec4<f
             *sign(dot(x,cross(y,z)));
     }
     output.uv = uv;
+    output.uv1 = uv1;
     output.color = color;
     output.world_position = world_position.xyz;
     return output;
 }
 
-@group(1) @binding(2) var sail_mask:texture_2d<f32>;
+@group(1) @binding(2) var auxiliary_texture:texture_2d<f32>;
 @group(1) @binding(3) var mask_wrap:sampler;
 @group(1) @binding(4) var mask_mirror_u:sampler;
 fn sail_mask_uv(uv:vec2<f32>)->vec2<f32> {
@@ -78,13 +82,13 @@ fn shade(input:Output,texel:vec4<f32>,alpha:f32)->vec4<f32> {
 }
 @fragment fn sail_intact_fragment(input:Output)->@location(0) vec4<f32> {
     let texel=textureSample(surface,surface_sampler,input.uv);
-    let alpha=texel.a*textureSample(sail_mask,mask_wrap,sail_mask_uv(input.uv)).a;
+    let alpha=texel.a*textureSample(auxiliary_texture,mask_wrap,sail_mask_uv(input.uv)).a;
     if alpha<=160.0/255.0 {discard;}
     return shade(input,texel,alpha);
 }
 @fragment fn sail_hole_fragment(input:Output)->@location(0) vec4<f32> {
     let texel=textureSample(surface,surface_sampler,input.uv);
-    let alpha=texel.a*textureSample(sail_mask,mask_mirror_u,sail_mask_uv(input.uv)).a;
+    let alpha=texel.a*textureSample(auxiliary_texture,mask_mirror_u,sail_mask_uv(input.uv)).a;
     if alpha<=160.0/255.0 {discard;}
     return shade(input,texel,alpha);
 }
@@ -103,9 +107,26 @@ fn lit_model_color(input: Output, color: vec3<f32>) -> vec3<f32> {
     return color * input.color.rgb * light * vec3(1.02, 1.0, 0.96);
 }
 
+// The original fixed-function stages interpolate and multiply encoded
+// channels. Baked material views bypass sampler sRGB decoding.
+fn decode_srgb(rgb: vec3<f32>) -> vec3<f32> {
+    return select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
+}
+fn model_color(input: Output, base: vec3<f32>) -> vec3<f32> {
+    if (object.damage.z & 2u) != 0u {
+        var diffuse_input = base;
+        if (object.damage.z & 4u) != 0u {
+            let detail = textureSample(auxiliary_texture, mask_wrap, input.uv1).rgb;
+            diffuse_input = saturate(2.0 * diffuse_input * detail);
+        }
+        return decode_srgb(saturate(2.0 * diffuse_input * input.color.rgb));
+    }
+    return lit_model_color(input, base);
+}
+
 @fragment fn fragment_main(input: Output) -> @location(0) vec4<f32> {
     let texel = textureSample(surface, surface_sampler, input.uv);
-    let color = lit_model_color(input, texel.rgb);
+    let color = model_color(input, texel.rgb);
     if texel.a < 0.25 {
         discard;
     }
@@ -114,7 +135,7 @@ fn lit_model_color(input: Output, color: vec3<f32>) -> vec3<f32> {
 
 @fragment fn location_windows_fragment(input: Output) -> @location(0) vec4<f32> {
     let texel = textureSample(surface, surface_sampler, input.uv);
-    return vec4(lit_model_color(input, texel.rgb), texel.a);
+    return vec4(model_color(input, texel.rgb), texel.a);
 }
 
 @fragment fn particle_fragment(input: Output) -> @location(0) vec4<f32> {

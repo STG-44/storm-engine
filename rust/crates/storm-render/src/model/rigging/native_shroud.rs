@@ -14,6 +14,7 @@ impl NativeShroud {
     pub(super) fn write_vertices(&self, vertices: &mut [ModelVertex]) {
         for (vertex, source) in vertices.iter_mut().zip(self.geometry.vertices()) {
             *vertex = ModelVertex {
+                uv1: [0.0; 2],
                 position: reflect_z(source.position.to_array()),
                 normal: [0.0; 3],
                 uv: source.uv,

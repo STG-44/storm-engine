@@ -585,7 +585,8 @@ impl Host for NativeHost {
         self.script_source.as_ref()?;
         let loading = match (event, function) {
             ("frame", "main_start" | "newgame_continue")
-            | ("faderevent_endfade", "reloadendfade") => true,
+            | ("faderevent_endfade", "reloadendfade")
+            | ("eventloadlocation", "dodeletefakelocation") => true,
             ("questdelayexit", "doquestdelayexit") => matches!(
                 message.and_then(|message| message.values().first()),
                 Some(storm_core::Value::String(quest)) if quest.eq_ignore_ascii_case("Sharlie_Start")

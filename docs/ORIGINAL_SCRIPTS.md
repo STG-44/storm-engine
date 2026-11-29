@@ -508,8 +508,7 @@ The script VM appends attribute reference text to strings for the
 original locator radius loop. The Rust reader accepted all 334 PTC files
 in the local game resource set, covering both versions 1.00 and 1.01.
 An offscreen Metal capture uses the original loaded models with a fixed
-diagnostic camera. Baked static lighting and character movement on the
-walk mesh remain pending.
+diagnostic camera. Character movement on the walk mesh remains pending.
 The native `Animals` entity reads the seagull and fish-school settings
 from `animals.ini`. It plays the original seagull circling and frighten
 behavior, using `Animals.midY` from the location patch center. Stock
@@ -583,11 +582,14 @@ The unchanged new-game replay enters the opening ship compartment
 conversation with the original Return binding. The last response
 starts the scripted transition to `FortFrance_town`. The replay clears
 character target memory, unloads the deck, and displays the original
-town loading screen. The town's root GM requests `shadow.tga`, which
-needs the original lighting-path lookup and material support.
-`ReloadEndFade` receives the configured game's loading budget so its
-location and group cleanup can finish. The later `EventLoadLocation`
-handler also needs enough budget for the starting quest's guide setup.
+town loading screen. The town's root GM now loads `shadow.tga` from the
+script-selected lighting preset and model directory. Native location
+materials retain both GM texture coordinate sets and read the matching
+per-vertex COL colors. The two stages multiply the encoded texture and
+diffuse channels in the original order. The configured game gives its
+reload and guide-setup handlers the loading instruction budget. The
+unchanged replay reaches `FortFrance_town` and proceeds as far as the
+location's request to load the `Martinique_grass.grs` patch.
 
 `My_Campus` includes the gun deck in its original `camp_deck.gm` mesh.
 Its separate `camp_deck_w.gm` window model uses `LocationWindows`, which

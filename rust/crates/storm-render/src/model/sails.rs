@@ -200,6 +200,7 @@ impl SailPatch {
         let normals = frame.inverse().transpose();
         for (v, native) in out.iter_mut().zip(vertices) {
             *v = ModelVertex {
+                uv1: [0.0; 2],
                 position: frame
                     .transform_point3(Vec3::from_array(native.position))
                     .to_array(),
@@ -495,6 +496,7 @@ impl SailPatch {
             )
             .normalize_or_zero();
         ModelVertex {
+            uv1: [0.0; 2],
             position: (base + self.normal * height).to_array(),
             normal: normal.to_array(),
             uv,
