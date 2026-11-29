@@ -10,6 +10,9 @@ use storm_formats::{
     location_patch::LocationPatch,
 };
 
+mod collision;
+pub(crate) use collision::LocationCollisions;
+
 const ADD_MODEL: i32 = 30100;
 const GET_MODEL: i32 = 30101;
 const SET_MODEL_LOCATOR: i32 = 30110;
@@ -27,7 +30,9 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()> {
     let models = host.models.clone();
-    host.entities.register_class("location", move || {
+    let collisions = LocationCollisions::default();
+    let factory_collisions = collisions.clone();
+    if host.entities.register_class("location", move || {
         Ok(Box::new(Location {
             game: game.clone(),
             models: models.clone(),
@@ -37,12 +42,18 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
             model_path: String::new(),
             texture_path: String::new(),
             patch: None,
+            id: EntityId::INVALID,
+            collisions: factory_collisions.clone(),
         }))
-    })?;
+    })? {
+        host.location_collisions = Some(collisions);
+    }
     Ok(())
 }
 
 struct Location {
+    id: EntityId,
+    collisions: LocationCollisions,
     game: GameDirectory,
     models: Option<Models>,
     children: Vec<EntityId>,
@@ -82,7 +93,7 @@ impl Location {
         let bytes = self
             .game
             .read(&format!("RESOURCE/models/{path}.gm"), MAX_BYTES)?;
-        let geometry = Geometry::read(&bytes)?;
+        let (geometry, collision) = Geometry::read_with_collision(&bytes)?;
         let models = self.assets()?;
         let id = context.manager.create("MODELR", context.store, None)?;
         let load = (|| -> Result<()> {
@@ -107,6 +118,9 @@ impl Location {
         if let Err(error) = load {
             context.manager.erase(id);
             return Err(error);
+        }
+        if let Some(collision) = collision {
+            self.collisions.add(self.id, id, collision);
         }
         Ok((id, geometry.labels))
     }
@@ -176,6 +190,7 @@ impl Location {
 
 impl Entity for Location {
     fn init(&mut self, context: &mut EntityInit<'_>) -> Result<bool> {
+        self.id = context.id;
         context.manager.set_layer_type(0, LayerType::Execute)?;
         context.manager.set_layer_type(1, LayerType::Realize)?;
         context.manager.add_to_layer(0, context.id, 10)?;
@@ -184,6 +199,7 @@ impl Entity for Location {
     }
 
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
+        self.collisions.remove(self.id);
         for id in self.children.drain(..) {
             context.manager.erase(id);
         }
@@ -256,6 +272,7 @@ impl Entity for Location {
                     return Ok(0);
                 };
                 self.assets()?.set_matrix(id, matrix)?;
+                self.collisions.place(self.id, id, matrix)?;
                 true
             }
             CHARACTER_PATCH => {

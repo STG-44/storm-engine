@@ -145,6 +145,7 @@ impl Startup {
         }
         crate::locator::register(&mut host, game.clone())?;
         crate::location::register(&mut host, game.clone())?;
+        crate::character_groups::register(&mut host)?;
         crate::particles::register(&mut host, game.clone())?;
         crate::sea::Seas::register(&mut host, game.clone())?;
         crate::animals::Animals::register(&mut host, game.clone())?;

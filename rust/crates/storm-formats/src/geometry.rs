@@ -55,6 +55,12 @@ pub struct Geometry {
     pub triangles: Vec<[u16; 3]>,
 }
 
+/// Native-space indexed triangles from the GM collision section.
+pub struct CollisionMesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
 struct Cursor<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -103,6 +109,17 @@ fn string(blob: &[u8], offset: u32) -> Result<String, FormatError> {
 
 impl Geometry {
     pub fn read(bytes: &[u8]) -> Result<Self, FormatError> {
+        Self::read_impl(bytes, false).map(|(geometry, _)| geometry)
+    }
+
+    pub fn read_with_collision(bytes: &[u8]) -> Result<(Self, Option<CollisionMesh>), FormatError> {
+        Self::read_impl(bytes, true)
+    }
+
+    fn read_impl(
+        bytes: &[u8],
+        retain_collision: bool,
+    ) -> Result<(Self, Option<CollisionMesh>), FormatError> {
         let header = GmHeader::read(bytes, bytes.len() as u64)?;
         let mut cursor = Cursor {
             bytes,
@@ -267,7 +284,7 @@ impl Geometry {
                 ));
             }
         }
-        // Collision is not exposed yet, but its declared byte ranges/indices must fit.
+        let mut collision = None;
         if header.flags & 2 != 0 {
             let bsp = cursor.take(12)?;
             let nodes = count(bsp, 0)? as usize;
@@ -278,34 +295,49 @@ impl Geometry {
                     .checked_mul(24)
                     .ok_or(FormatError("GM BSP size overflow"))?,
             )?;
-            cursor.take(
+            let vertex_bytes = cursor.take(
                 vertices
                     .checked_mul(12)
                     .ok_or(FormatError("GM BSP size overflow"))?,
             )?;
-            for face in cursor
-                .take(
-                    faces
-                        .checked_mul(9)
-                        .ok_or(FormatError("GM BSP size overflow"))?,
-                )?
+            let face_bytes = cursor.take(
+                faces
+                    .checked_mul(9)
+                    .ok_or(FormatError("GM BSP size overflow"))?,
+            )?;
+            let index =
+                |bytes: &[u8]| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]) as usize;
+            if face_bytes
                 .chunks_exact(3)
+                .any(|bytes| index(bytes) >= vertices)
             {
-                let index = u32::from_le_bytes([face[0], face[1], face[2], 0]);
-                if index as usize >= vertices {
-                    return Err(FormatError("GM BSP vertex index out of bounds"));
-                }
+                return Err(FormatError("GM BSP vertex index out of bounds"));
+            }
+            if retain_collision && nodes != 0 && faces != 0 {
+                collision = Some(CollisionMesh {
+                    vertices: vertex_bytes
+                        .chunks_exact(12)
+                        .map(|row| floats(row, 0))
+                        .collect::<Result<_, _>>()?,
+                    triangles: face_bytes
+                        .chunks_exact(9)
+                        .map(|row| [index(&row[..3]), index(&row[3..6]), index(&row[6..])])
+                        .collect(),
+                });
             }
         }
-        Ok(Self {
-            header,
-            textures,
-            materials,
-            labels,
-            objects,
-            buffers,
-            triangles,
-        })
+        Ok((
+            Self {
+                header,
+                textures,
+                materials,
+                labels,
+                objects,
+                buffers,
+                triangles,
+            },
+            collision,
+        ))
     }
 }
 

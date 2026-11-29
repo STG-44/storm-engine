@@ -1,8 +1,9 @@
 //! The native Animals dispatcher and MODELR-owned fauna draws.
 use crate::{
-    GameDirectory, NativeHost, config::ini_field, model::Models, random::Random, sea::Seas,
+    GameDirectory, NativeHost, config::ini_field, location::LocationCollisions, model::Models,
+    random::Random, sea::Seas,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -11,9 +12,12 @@ use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityMessage,
     LayerType, Message, Stage,
 };
+use storm_render::{model::ModelInstance, texture_paths::TexturePaths};
 
+mod butterflies;
 mod fish;
 mod seagulls;
+use butterflies::Butterflies;
 use fish::FishSchools;
 use seagulls::Seagulls;
 
@@ -31,6 +35,7 @@ const BUTTERFLIES_TOUCH: i32 = 77110;
 struct View {
     camera: [f32; 3],
     sea: Option<EntityId>,
+    location: Option<EntityId>,
 }
 
 #[derive(Clone, Default)]
@@ -42,21 +47,28 @@ impl Animals {
         let view = animals.clone();
         let models = host.models.clone();
         let seas = host.seas.clone();
+        let collisions = host.location_collisions.clone();
+        let textures = host.texture_paths.clone();
         let random = host.random.clone();
         if host.entities.register_class("Animals", move || {
             let ini = game.read_optional("RESOURCE/INI/animals.ini", 1024 * 1024)?;
             let text = String::from_utf8_lossy(ini.as_deref().unwrap_or_default());
             Ok(Box::new(Actor {
+                game: game.clone(),
+                textures: textures.clone(),
                 models: models
                     .clone()
                     .context("Animals requires the MODELR service")?,
                 seas: seas.clone(),
+                collisions: collisions.clone(),
                 view: view.clone(),
                 random: random.clone(),
                 seagulls: Seagulls::new(&text),
                 fish: FishSchools::new(&text),
+                butterflies: Butterflies::new(&text),
                 gull_model: None,
                 fish_model: None,
+                butterfly_model: None,
                 attributes: None,
             }))
         })? {
@@ -75,19 +87,34 @@ impl Animals {
                 Some([x, 0.0, z])
             })
             .unwrap_or_default();
-        self.0.set(View { camera, sea });
+        let location = host.entities.first_id("location");
+        if let Some(location) = location
+            && let Some(collisions) = &host.location_collisions
+        {
+            collisions.retain(location, |id| host.entities.is_valid(id));
+        }
+        self.0.set(View {
+            camera,
+            sea,
+            location,
+        });
     }
 }
 
 struct Actor {
+    game: GameDirectory,
+    textures: Rc<RefCell<TexturePaths>>,
     models: Models,
     seas: Option<Seas>,
+    collisions: Option<LocationCollisions>,
     view: Animals,
     random: Rc<RefCell<Random>>,
     seagulls: Seagulls,
     fish: FishSchools,
+    butterflies: Butterflies,
     gull_model: Option<EntityId>,
     fish_model: Option<EntityId>,
+    butterfly_model: Option<EntityId>,
     attributes: Option<AttributeId>,
 }
 
@@ -108,12 +135,12 @@ fn load_model(
 fn publish(
     models: &Models,
     id: Option<EntityId>,
-    matrices: impl Iterator<Item = [f32; 16]>,
+    placements: impl Iterator<Item = ModelInstance>,
 ) -> Result<()> {
     if let Some(mut draw) = id.map(|id| models.loaded(id)).transpose()?.flatten() {
-        let matrices = matrices.collect::<Vec<_>>();
-        if !matrices.is_empty() {
-            draw.instances = Some(matrices.into());
+        let placements = placements.collect::<Vec<_>>();
+        if !placements.is_empty() {
+            draw.instances = Some(placements.into());
             models.queue_draw(draw)?;
         }
     }
@@ -142,6 +169,7 @@ impl Entity for Actor {
             )?);
             self.fish.initialize(&mut self.random.borrow_mut());
         }
+        self.butterflies.initialize(&mut self.random.borrow_mut());
         Ok(true)
     }
 
@@ -175,15 +203,31 @@ impl Entity for Actor {
                 self.fish.enabled = self.fish_model.is_some();
             }
             FISH_HIDE => self.fish.enabled = false,
-            // The stock cabin disables butterflies, which depend on terrain traces.
-            BUTTERFLIES_HIDE => (),
+            BUTTERFLIES_HIDE => self.butterflies.enabled = false,
             BUTTERFLIES_SHOW => {
-                bail!("Animals butterfly flight requires native location collision")
+                if self.butterfly_model.is_none() {
+                    let texture = self
+                        .game
+                        .load_texture(&self.textures.borrow(), "butter.tga")?
+                        .context("missing butterfly atlas butter.tga")?;
+                    let id = context.manager.create("MODELR", context.store, None)?;
+                    if let Err(error) =
+                        self.models
+                            .set_asset(id, Rc::new(butterflies::wing_asset(texture)), None)
+                    {
+                        context.manager.erase(id);
+                        return Err(error);
+                    }
+                    self.butterfly_model = Some(id);
+                }
+                self.butterflies.enabled = true;
             }
             BUTTERFLIES_TOUCH => {
-                // Player movement sends X/Z even with butterflies hidden.
-                message.float()?;
-                message.float()?;
+                let x = message.float()?;
+                let z = message.float()?;
+                if x.is_finite() && z.is_finite() {
+                    self.butterflies.touch(x, z, &mut self.random.borrow_mut());
+                }
             }
             _ => (),
         }
@@ -209,25 +253,45 @@ impl Entity for Actor {
             Stage::Execute => {
                 self.seagulls.advance(delta, &mut random);
                 self.fish.advance(view.camera, delta, &mut random);
+                self.butterflies
+                    .advance(delta, view.camera, &mut random, |a, b| {
+                        self.collisions.as_ref()?.trace(view.location?, a, b)
+                    });
             }
             Stage::Realize => {
                 self.seagulls.realize(view.camera, &mut random);
-                publish(&self.models, self.gull_model, self.seagulls.matrices())?;
+                publish(
+                    &self.models,
+                    self.gull_model,
+                    self.seagulls.matrices().map(ModelInstance::from),
+                )?;
                 if self.fish.enabled {
                     if let Some(surface) = view.sea.and_then(|id| self.seas.as_ref()?.surface(id)) {
                         let matrices = self.fish.matrices(&surface)?;
-                        publish(&self.models, self.fish_model, matrices.into_iter())?;
+                        publish(
+                            &self.models,
+                            self.fish_model,
+                            matrices.into_iter().map(ModelInstance::from),
+                        )?;
                     } else {
                         self.fish.enabled = false;
                     }
                 }
+                publish(
+                    &self.models,
+                    self.butterfly_model,
+                    self.butterflies.placements(),
+                )?;
             }
         }
         Ok(())
     }
 
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
-        for id in [self.gull_model, self.fish_model].into_iter().flatten() {
+        for id in [self.gull_model, self.fish_model, self.butterfly_model]
+            .into_iter()
+            .flatten()
+        {
             context.manager.erase(id);
         }
         Ok(())

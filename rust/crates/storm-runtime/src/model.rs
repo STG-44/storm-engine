@@ -10,7 +10,7 @@ use std::{
 };
 use storm_core::{Entity, EntityDestroy, EntityId, EntityInit, Message, Stage};
 use storm_render::{
-    model::{ModelAsset, NativeRigFrame, SailDamageSettings},
+    model::{ModelAsset, ModelInstance, NativeRigFrame, SailDamageSettings},
     texture_paths::TexturePaths,
 };
 mod render;
@@ -42,7 +42,7 @@ pub struct Draw {
     /// Original CMatrix bytes; renderer coordinate conversion is separate.
     pub matrix: [f32; 16],
     /// Per-instance world transforms in the same native coordinate space.
-    pub instances: Option<Rc<[[f32; 16]]>>,
+    pub instances: Option<Rc<[ModelInstance]>>,
     pub ambient_light: Option<[u8; 3]>,
     pub rig: Option<Arc<NativeRigFrame>>,
     pub part: DrawPart,
@@ -183,6 +183,15 @@ impl Models {
 
     pub(crate) fn load_into(&self, id: EntityId, name: &str, prefix: &str) -> Result<()> {
         let (path, asset) = self.load_geometry(name, prefix)?;
+        self.set_asset(id, asset, Some(path))
+    }
+
+    pub(crate) fn set_asset(
+        &self,
+        id: EntityId,
+        asset: Rc<ModelAsset>,
+        source: Option<PathBuf>,
+    ) -> Result<()> {
         let registry = self
             .0
             .models
@@ -198,7 +207,7 @@ impl Models {
             .checked_add(1)
             .context("model revision overflow")?;
         state.geometry = Some(asset);
-        state.source = Some(path);
+        state.source = source;
         Ok(())
     }
 

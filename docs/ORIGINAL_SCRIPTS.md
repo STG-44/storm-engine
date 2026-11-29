@@ -516,11 +516,26 @@ behavior, using `Animals.midY` from the location patch center. Stock
 fish schools steer around each other and follow the height of the live
 sea surface. Both use the original GM models. The renderer uploads one
 mesh per species and draws its placements as instances. Fish schools
-require a live SEA entity. Butterfly flight and terrain traces remain
-pending.
-With the original game resources, the new-game replay passes
-`CreateAnimals` and starts character login. It stops when
-`LAi_group_Init` creates the unported native `CharactersGroups` entity.
+require a live SEA entity. Butterflies use the original `butter.tga`
+atlas. Each insect draws two animated wings with the same atlas cell
+and responds to the original show, hide and player-proximity messages.
+The location reads collision triangles from its loaded root GM files.
+Vertical traces find the ground height and horizontal traces redirect
+flight at obstacles. A diagnostic run produced 60 wing placements for
+30 butterflies and captured one in close-up on Metal with the original
+atlas.
+
+The native `CharactersGroups` entity registers groups and handles their
+sight, hearing and speaking ranges, priority, membership and relations.
+Attacks raise alarm for the affected group and its allies. Alarm fades
+during Execute. The entity saves and restores the original
+`savedata.rNNNN` relation rows. Character target selection and the
+player alarm event still need integration with the native character actors.
+The original new-game replay passed `CreateAnimals` and initialized 17
+character groups in `My_Campus`. Saving the initialized table produced
+136 relation rows. The script VM supports `TestRef` for the character
+login checks. The original replay reaches `CreateCharacter` and stops
+when the script tries to create the unported native `Player` entity.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

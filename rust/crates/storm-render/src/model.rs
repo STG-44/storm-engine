@@ -57,7 +57,24 @@ use wgpu::util::DeviceExt;
 
 pub const MODEL_SHADER: &str = include_str!("model.wgsl");
 pub const MAX_CONFIGURED_SCENES: usize = 112;
-pub const MAX_MODEL_INSTANCES: usize = 300;
+pub const MAX_MODEL_INSTANCES: usize = 400;
+
+/// One static model placement and its texture-atlas rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelInstance {
+    pub matrix: [f32; 16],
+    /// UV scale in X/Y followed by the X/Y offsets.
+    pub uv: [f32; 4],
+}
+
+impl From<[f32; 16]> for ModelInstance {
+    fn from(matrix: [f32; 16]) -> Self {
+        Self {
+            matrix,
+            uv: [1.0, 1.0, 0.0, 0.0],
+        }
+    }
+}
 pub const OCEAN_SHADER: &str = concat!(
     include_str!("waves.wgsl"),
     "\n",
@@ -554,6 +571,13 @@ struct InstanceBuffer {
     count: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GpuInstance {
+    matrix: [f32; 16],
+    uv: [f32; 4],
+}
+
 fn depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -956,9 +980,9 @@ impl ModelScene {
             attributes: &MODEL_ATTRIBUTES,
         })];
         if instanced {
-            const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+            const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
             vertex_buffers.push(Some(wgpu::VertexBufferLayout {
-                array_stride: 64,
+                array_stride: std::mem::size_of::<GpuInstance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &INSTANCE_ATTRIBUTES,
             }));
@@ -1129,7 +1153,7 @@ impl ModelScene {
             instances: instanced.then(|| InstanceBuffer {
                 buffer: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Native model instance matrices"),
-                    size: 64 * MAX_MODEL_INSTANCES as u64,
+                    size: (std::mem::size_of::<GpuInstance>() * MAX_MODEL_INSTANCES) as u64,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
@@ -1161,18 +1185,27 @@ impl ModelScene {
     pub fn set_native_pose_math(&mut self, enabled: bool) {
         self.native_pose_math = enabled;
     }
-    pub fn set_native_instances(&mut self, gpu: &Gpu, matrices: &[[f32; 16]]) -> Result<()> {
+    pub fn set_native_instances(&mut self, gpu: &Gpu, placements: &[ModelInstance]) -> Result<()> {
         let instances = self
             .instances
             .as_mut()
             .context("expected instanced model scene")?;
         ensure!(
-            matrices.len() <= MAX_MODEL_INSTANCES,
+            placements.len() <= MAX_MODEL_INSTANCES,
             "native model instance budget"
         );
-        let transforms = matrices
+        let transforms = placements
             .iter()
-            .map(|&matrix| Ok(native_model_matrix(matrix)?.to_cols_array()))
+            .map(|placement| {
+                ensure!(
+                    placement.uv.iter().all(|value| value.is_finite()),
+                    "nonfinite instance atlas rectangle"
+                );
+                Ok(GpuInstance {
+                    matrix: native_model_matrix(placement.matrix)?.to_cols_array(),
+                    uv: placement.uv,
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         if !transforms.is_empty() {
             gpu.queue

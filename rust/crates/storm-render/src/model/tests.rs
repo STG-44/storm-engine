@@ -52,9 +52,9 @@ fn static_instances_render_each_placement_and_can_be_hidden() -> Result<()> {
     let empty = capture(&mut batch)?;
     let original = capture(&mut single)?;
     assert_ne!(empty, original);
-    batch.set_native_instances(&gpu, &[identity])?;
+    batch.set_native_instances(&gpu, &[identity.into()])?;
     assert_eq!(capture(&mut batch)?, original);
-    batch.set_native_instances(&gpu, &[identity, translated])?;
+    batch.set_native_instances(&gpu, &[identity.into(), translated.into()])?;
     let two = capture(&mut batch)?;
     let changed = |pixels: &[u8]| {
         pixels

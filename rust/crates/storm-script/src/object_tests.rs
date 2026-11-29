@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn test_ref_checks_live_aliases_before_character_login() -> Result<()> {
+    let result = run(r#"
+        int main() {
+            object actor;
+            ref missing, target;
+            aref root, attributes, absent;
+            makeref(target, actor);
+            makearef(root, actor);
+            actor.chr_ai.type = "player";
+            makearef(attributes, actor.chr_ai);
+            if(TestRef(missing) || TestRef(absent)) return -1;
+            if(!TestRef(target) || !TestRef(attributes) || !TestRef(3)) return -2;
+            DeleteAttribute(root, "chr_ai");
+            return TestRef(attributes);
+        }
+    "#)?;
+    assert_eq!(result, Value::Int(0));
+    Ok(())
+}
+
 fn run(source: &str) -> Result<Value> {
     Program::compile(source)?.call("main", &[], &mut (), Limits::default())
 }

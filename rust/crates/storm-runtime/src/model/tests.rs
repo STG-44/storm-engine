@@ -196,14 +196,15 @@ fn original_animals_messages_publish_batched_gulls_and_wave_relative_fish() -> R
         .as_deref()
         .context("missing gull batch")?;
     assert_eq!(birds.len(), 25);
-    assert!(birds.iter().all(|matrix| matrix[13] == 47.0));
+    assert!(birds.iter().all(|placement| placement.matrix[13] == 47.0));
     let fish = first[1]
         .instances
         .as_deref()
         .context("missing fish batch")?;
     assert_eq!(fish.len(), 30);
     let surface = engine.host.sea_draw().context("missing published sea")?;
-    for matrix in fish {
+    for placement in fish {
+        let matrix = placement.matrix;
         assert_eq!(
             matrix[13],
             surface.sample(matrix[12], matrix[14])?.height - 0.05
@@ -228,6 +229,184 @@ fn original_animals_messages_publish_batched_gulls_and_wave_relative_fish() -> R
     engine.frame(0)?;
     assert!(models.draws()?.is_empty());
     assert!(models.live_ids()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn original_butterfly_messages_draw_paired_wings_and_location_model_collisions() -> Result<()> {
+    let files = fixture()?;
+    let resource = files.0.join("RESOURCE");
+    std::fs::copy(
+        resource.join("MODELS/root_yard.gm"),
+        resource.join("MODELS/seagull.gm"),
+    )?;
+    let mut mesh = vec![0; 72];
+    mesh[..4].copy_from_slice(b"50.1");
+    set(&mut mesh, 1, 2);
+    mesh.extend([1_u32, 6, 2].into_iter().flat_map(u32::to_le_bytes));
+    mesh.extend([0; 24]);
+    for points in [
+        [
+            [-20.0_f32, 2.0, -20.0],
+            [20.0, 2.0, -20.0],
+            [0.0, 2.0, 20.0],
+        ],
+        [[0.5_f32, 0.0, -10.0], [0.5, 8.0, 0.0], [0.5, 0.0, 10.0]],
+    ] {
+        mesh.extend(points.into_iter().flatten().flat_map(f32::to_le_bytes));
+    }
+    for index in 0..6 {
+        mesh.extend([index, 0, 0]);
+    }
+    std::fs::write(resource.join("MODELS/terrain.gm"), mesh)?;
+    std::fs::create_dir_all(resource.join("INI"))?;
+    std::fs::write(
+        resource.join("INI/animals.ini"),
+        "[butterflies]\ncount=3\ndistance=0\n",
+    )?;
+    let mut texture = [0_u32, 4, 4, 1, 21, 64]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    texture.extend([255; 64]);
+    std::fs::write(resource.join("Textures/butter.tga.tx"), texture)?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object location, animals;
+        #event_handler("hide", "Hide");
+        #event_handler("erase", "Erase");
+        void Main() {
+            CreateEntity(&location, "Location");
+            SendMessage(location,"lssl",30100,"terrain","",99);
+            CreateEntity(&animals, "Animals");
+            SendMessage(animals,"l",77101);
+            SendMessage(animals,"l",77108);
+            SendMessage(animals,"lff",77110,0.0,0.0);
+        }
+        void Hide() { SendMessage(animals,"l",77109); }
+        void Erase() { DeleteClass(&animals); DeleteClass(&location); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::with_random_seed(31)?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let location = engine
+        .host
+        .entities
+        .first_id("location")
+        .context("location")?;
+    let collisions = engine
+        .host
+        .location_collisions
+        .clone()
+        .context("collisions")?;
+    assert_eq!(
+        collisions.trace(location, [0.0, 10.0, -1.0], [0.0, -10.0, -1.0]),
+        Some(0.4)
+    );
+    assert_eq!(
+        collisions.trace(location, [0.0, 3.0, 0.0], [1.0, 3.0, 0.0]),
+        Some(0.5)
+    );
+    assert_eq!(
+        collisions.trace(location, [40.0, 10.0, 0.0], [40.0, -10.0, 0.0]),
+        None
+    );
+    let first = models.draws()?;
+    assert_eq!(first.len(), 1);
+    let wings = first[0].instances.as_deref().context("wings")?;
+    assert_eq!(wings.len(), 6);
+    for pair in wings.chunks_exact(2) {
+        assert_eq!(pair[0].uv, pair[1].uv);
+        assert_eq!(&pair[0].uv[..2], &[0.25, 0.25]);
+        assert_eq!(&pair[0].matrix[12..15], &pair[1].matrix[12..15]);
+        assert_ne!(pair[0].matrix, pair[1].matrix);
+    }
+    engine.frame(260)?;
+    assert_ne!(first[0].instances, models.draws()?[0].instances);
+    engine.emit_event("hide", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert!(models.draws()?.is_empty());
+    engine.emit_event("erase", &mut Message::new("", vec![])?)?;
+    engine.frame(0)?;
+    assert!(models.live_ids()?.is_empty());
+    assert_eq!(
+        collisions.trace(location, [0.0, 10.0, 0.0], [0.0, -10.0, 0.0]),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn original_character_groups_roundtrip_and_decay_relation_state() -> Result<()> {
+    struct Member;
+    impl Entity for Member {}
+    let files = fixture()?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, groups, raider, ally, victim;
+        #event_handler("report", "Report");
+        #event_handler("restore", "Restore");
+        void Main() {
+            CreateEntity(&loc,"location");
+            CreateEntity(&groups,"CharactersGroups");
+            CreateEntity(&raider,"NPCharacter");
+            CreateEntity(&ally,"NPCharacter");
+            CreateEntity(&victim,"NPCharacter");
+            SendMessage(groups,"sis","MoveChr",victim,"Victim");
+            SendMessage(groups,"ss","RegistryGroup","obsolete");
+            SendMessage(groups,"sis","MoveChr",ally,"Ally");
+            SendMessage(groups,"sis","MoveChr",raider,"Raider");
+            SendMessage(groups,"ssss","SetRelation","victim","ally","friend");
+            SendMessage(groups,"sssf","SetAlarmDown","raider","victim",0.5);
+            SendMessage(groups,"ss","ReleaseGroup","obsolete");
+            SendMessage(groups,"sss","Attack","raider","victim");
+            SendMessage(groups,"s","SaveData");
+            Trace("saved="+groups.savedata.r0002.name1+"/"+groups.savedata.r0002.name2+"/"+groups.savedata.r0002.curState);
+            Report();
+        }
+        void Report() {
+            Trace("hostile="+sti(SendMessage(groups,"sii","IsEnemy",raider,victim))+"/"+sti(SendMessage(groups,"sii","IsEnemy",ally,raider)));
+        }
+        void Restore() {
+            SendMessage(groups,"s","LoadDataRelations");
+            Report();
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    host.entities
+        .register_class("NPCharacter", || Ok(Box::new(Member)))?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |text| {
+        log.borrow_mut().push(text.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.frame(0)?;
+    engine.frame(2200)?;
+    engine.emit_event("report", &mut Message::new("", vec![])?)?;
+    engine.emit_event("restore", &mut Message::new("", vec![])?)?;
+    assert_eq!(
+        *trace.borrow(),
+        [
+            "saved=Raider/Victim/3",
+            "hostile=1/1",
+            "hostile=0/1",
+            "hostile=1/1",
+        ]
+    );
     Ok(())
 }
 

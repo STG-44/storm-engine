@@ -2,9 +2,9 @@
 use super::{centered, distance, setting, upper, yaw_matrix};
 use crate::random::Random;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use storm_render::model::MAX_MODEL_INSTANCES;
 
 const SECTION: &str = "seagulls";
+const MAX_GULLS: usize = 300;
 
 struct Gull {
     center: [f32; 2],
@@ -39,7 +39,7 @@ impl Seagulls {
         Self {
             enabled: true,
             start_y: 0.0,
-            add_count: setting(ini, SECTION, "add count", 20).min(MAX_MODEL_INSTANCES),
+            add_count: setting(ini, SECTION, "add count", 20).min(MAX_GULLS),
             radius: distance(ini, SECTION, "radius", 60.0).max(2.0),
             speed: distance(ini, SECTION, "angle speed", 30.0),
             distance: distance(ini, SECTION, "distance", 100.0),
@@ -55,7 +55,7 @@ impl Seagulls {
     }
 
     pub fn add(&mut self, [x, _, z]: [f32; 3], random: &mut Random) {
-        let batch = self.add_count.min(MAX_MODEL_INSTANCES - self.birds.len());
+        let batch = self.add_count.min(MAX_GULLS - self.birds.len());
         for _ in 0..batch {
             let center_x = centered(random, self.distance) + x;
             let height = self.start_y + 40.0 + self.height * random.unit();

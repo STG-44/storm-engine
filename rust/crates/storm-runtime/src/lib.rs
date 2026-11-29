@@ -4,6 +4,7 @@ mod animals;
 mod astronomy;
 mod back_scene;
 mod character_animation;
+mod character_groups;
 pub mod clock;
 mod coast_foam;
 mod config;

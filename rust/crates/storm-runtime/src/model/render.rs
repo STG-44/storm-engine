@@ -127,8 +127,12 @@ impl ModelScenes {
                     matrices.len() <= storm_render::model::MAX_MODEL_INSTANCES,
                     "native model instance budget"
                 );
-                for &matrix in matrices.iter() {
-                    native_model_matrix(matrix)?;
+                for placement in matrices.iter() {
+                    native_model_matrix(placement.matrix)?;
+                    ensure!(
+                        placement.uv.iter().all(|value| value.is_finite()),
+                        "nonfinite instance atlas rectangle"
+                    );
                 }
             }
         }

@@ -6,7 +6,7 @@ pub(crate) fn implemented_arity(name: &str) -> Option<usize> {
         "getengineversion" => 0,
         "strlen" | "abs" | "sin" | "cos" | "acos" | "sqrt" | "sti" | "makeint" | "stf"
         | "makefloat" | "getarraysize" | "getattributesnum" | "getattributename"
-        | "getattributevalue" => 1,
+        | "getattributevalue" | "testref" => 1,
         "getsymbol" | "and" | "or" | "shl" | "shr" | "pow" | "setarraysize" | "checkattribute"
         | "deleteattribute" | "copyattributes" | "getattributen" => 2,
         "strcut" | "findsubstr" => 3,
@@ -60,6 +60,14 @@ pub(crate) fn call(name: &str, arguments: &[Value]) -> Result<Value> {
         return Ok(Value::Float(base.powf(exponent) as f32));
     }
     let value = arguments[0].resolved();
+    if name == "testref" {
+        let valid = match value {
+            Ok(Value::AReference(Some(reference))) => reference.value().is_ok(),
+            Ok(Value::AReference(None)) | Err(_) => false,
+            Ok(_) => true,
+        };
+        return Ok(Value::Int(i32::from(valid)));
+    }
     if name == "checkattribute" && (value.is_err() || matches!(value, Ok(Value::AReference(None))))
     {
         return Ok(Value::Int(0));

@@ -36,8 +36,9 @@ struct Output {
     @location(5) vy: vec4<f32>,
     @location(6) vz: vec4<f32>,
     @location(7) translation: vec4<f32>,
+    @location(8) atlas: vec4<f32>,
 ) -> Output {
-    return model_vertex(position, normal, uv, color, mat4x4(vx, vy, vz, translation) * object.matrix);
+    return model_vertex(position, normal, uv * atlas.xy + atlas.zw, color, mat4x4(vx, vy, vz, translation) * object.matrix);
 }
 
 fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, color:vec4<f32>, matrix:mat4x4<f32>) -> Output {
