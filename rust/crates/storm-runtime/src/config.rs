@@ -145,7 +145,6 @@ impl Startup {
         }
         crate::locator::register(&mut host, game.clone())?;
         crate::location::register(&mut host, game.clone())?;
-        crate::character_groups::register(&mut host)?;
         crate::particles::register(&mut host, game.clone())?;
         crate::sea::Seas::register(&mut host, game.clone())?;
         crate::animals::Animals::register(&mut host, game.clone())?;
@@ -165,6 +164,7 @@ impl Startup {
         crate::teleport::register(&mut host, game.clone())?;
         crate::character_animation::CharacterAnimations::register(&mut host, game.clone())?;
         crate::character::Characters::register(&mut host, game.clone())?;
+        crate::character_groups::register(&mut host)?;
         crate::location_camera::Cameras::register(&mut host, game)?;
         storm_script::Host::world(&host).use_game_limits();
         let language = crate::script_libraries::interface::LanguageService::new(game.clone());

@@ -216,6 +216,21 @@ impl Engine {
             self.host
                 .entities
                 .process_entity_stage(id, Stage::Execute, delta_ms)?;
+            if let Some((alarm, active)) = self.host.character_group_alarms.take(id) {
+                let mut message = Message::new(
+                    "fl",
+                    vec![
+                        MessageValue::Float(alarm),
+                        MessageValue::Long(i32::from(active)),
+                    ],
+                )?;
+                self.runtime.emit(
+                    "CharacterGroup_UpdateAlarm",
+                    &mut message,
+                    &mut self.host,
+                    self.limits,
+                )?;
+            }
             self.execute_dialog(id, delta_ms)?;
             if let Some(scenes) = &self.host.back_scenes
                 && let Some(notices) = scenes.execute(id, &self.host.controls)?

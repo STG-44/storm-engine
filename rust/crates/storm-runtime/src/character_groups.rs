@@ -1,19 +1,45 @@
 //! Location-owned character groups and the original relationship save table.
-use crate::NativeHost;
-use anyhow::{Result, bail, ensure};
+use crate::{NativeHost, character::Characters, location::LocationCollisions, random::Random};
+use anyhow::{Result, ensure};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use storm_core::{
-    Entity, EntityId, EntityInit, EntityManager, EntityMessage, LayerType, Message, Stage,
+    Entity, EntityDestroy, EntityId, EntityInit, EntityManager, EntityMessage, LayerType, Message,
+    Stage,
 };
 
 mod save;
+mod targets;
 
 pub(crate) const CLASS: &str = "CharactersGroups";
 const ALARM_DECAY: f32 = 0.02;
 const MAX_GROUPS: usize = 256;
 
+#[derive(Clone, Default)]
+pub(crate) struct Alarms(Rc<RefCell<BTreeMap<u64, (f32, bool)>>>);
+
+impl Alarms {
+    pub(crate) fn take(&self, id: EntityId) -> Option<(f32, bool)> {
+        self.0.borrow_mut().remove(&id.raw())
+    }
+}
+
 pub(crate) fn register(host: &mut NativeHost) -> Result<()> {
-    host.entities
-        .register_class(CLASS, || Ok(Box::<Groups>::default()))?;
+    let characters = host.characters.clone().unwrap_or_default();
+    let collisions = host.location_collisions.clone().unwrap_or_default();
+    let alarms = host.character_group_alarms.clone();
+    let random = host.random.clone();
+    host.entities.register_class(CLASS, move || {
+        Ok(Box::new(Groups {
+            groups: Vec::new(),
+            id: EntityId::INVALID,
+            location: EntityId::INVALID,
+            characters: characters.clone(),
+            collisions: collisions.clone(),
+            alarms: alarms.clone(),
+            random: random.clone(),
+            targets: targets::Targets::default(),
+        }))
+    })?;
     Ok(())
 }
 
@@ -166,9 +192,16 @@ struct Group {
     relations: Vec<Relation>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Groups {
     groups: Vec<Group>,
+    id: EntityId,
+    location: EntityId,
+    characters: Characters,
+    collisions: LocationCollisions,
+    alarms: Alarms,
+    random: Rc<RefCell<Random>>,
+    targets: targets::Targets,
 }
 
 impl Groups {
@@ -243,6 +276,10 @@ impl Groups {
         if !manager.is_valid(id) {
             return None;
         }
+        self.member_index(id)
+    }
+
+    fn member_index(&self, id: EntityId) -> Option<usize> {
         self.groups
             .iter()
             .position(|group| group.members.contains(&id))
@@ -263,27 +300,48 @@ impl Groups {
 
 impl Entity for Groups {
     fn init(&mut self, context: &mut EntityInit<'_>) -> Result<bool> {
-        if context.manager.first_id("location").is_none() {
+        let Some(location) = context.manager.first_id("location") else {
             return Ok(false);
-        }
+        };
+        self.location = location;
+        self.id = context.id;
         self.insert("")?;
         context.manager.set_layer_type(0, LayerType::Execute)?;
         context.manager.add_to_layer(0, context.id, 10)?;
         Ok(true)
     }
 
+    fn destroy(&mut self, _: &mut EntityDestroy<'_>) -> Result<()> {
+        self.alarms.take(self.id);
+        Ok(())
+    }
+
     fn process_stage(&mut self, stage: Stage, delta_ms: u32) {
-        if stage == Stage::Execute {
-            let seconds = delta_ms as f32 * 0.001;
-            for relation in self
-                .groups
-                .iter_mut()
-                .flat_map(|group| &mut group.relations)
-            {
-                relation.alarm = (relation.alarm - seconds * relation.decay).max(0.0);
-                relation.update_attitude();
-            }
+        if stage != Stage::Execute {
+            return;
         }
+        let seconds = delta_ms as f32 * 0.001;
+        let mut deactivated = false;
+        for relation in self
+            .groups
+            .iter_mut()
+            .flat_map(|group| &mut group.relations)
+        {
+            let was_active = relation.active;
+            relation.alarm = (relation.alarm - seconds * relation.decay).max(0.0);
+            relation.update_attitude();
+            deactivated |= was_active && !relation.active;
+        }
+        let characters = self.characters.clone();
+        let roster = characters.roster();
+        if deactivated {
+            self.prune_all_targets(&roster);
+        }
+        self.alarms
+            .0
+            .borrow_mut()
+            .insert(self.id.raw(), self.player_alarm(&roster));
+        self.scan_next(seconds, &roster);
     }
 
     fn process_message_with_context(
@@ -369,7 +427,11 @@ impl Entity for Groups {
                     self.relation(a, b).current == Attitude::Enemy
                 })));
             }
-            "unloadcharacter" => self.prune_members(context.manager, message.entity()?),
+            "unloadcharacter" => {
+                let id = message.entity()?;
+                self.prune_members(context.manager, id);
+                self.targets.remove(id);
+            }
             "deleteemptygroups" => {
                 self.prune_members(context.manager, EntityId::INVALID);
                 while let Some(index) = self
@@ -406,10 +468,10 @@ impl Entity for Groups {
                     }
                 }
             }
-            "clearalltargets" if self.groups.iter().all(|group| group.members.is_empty()) => (),
-            "vldtrg" | "gettrg" | "addtarget" | "updchrtrg" | "clearalltargets"
-            | "resetwavetime" => {
-                bail!("CharactersGroups command {command} requires native character targeting");
+            "clearalltargets" => self.targets.entries.clear(),
+            "resetwavetime" => self.targets.wave = 1000.0,
+            "vldtrg" | "gettrg" | "addtarget" | "updchrtrg" => {
+                return self.target_message(&command, message, context);
             }
             _ => return Ok(0),
         }

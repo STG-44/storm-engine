@@ -58,6 +58,7 @@ pub struct NativeHost {
     pub(crate) lightning: Option<crate::lightning::Lightning>,
     pub(crate) character_animations: Option<crate::character_animation::CharacterAnimations>,
     pub(crate) characters: Option<crate::character::Characters>,
+    pub(crate) character_group_alarms: crate::character_groups::Alarms,
     pub(crate) sun_glow: Option<crate::sun_glow::SunGlow>,
     pub(crate) astronomy: Option<crate::astronomy::Astronomy>,
     pub(crate) skies: Option<crate::sky::Skies>,
@@ -115,6 +116,7 @@ impl NativeHost {
             lightning: None,
             character_animations: None,
             characters: None,
+            character_group_alarms: Default::default(),
             sun_glow: None,
             astronomy: None,
             skies: None,
@@ -582,7 +584,8 @@ impl Host for NativeHost {
     ) -> Option<u64> {
         self.script_source.as_ref()?;
         let loading = match (event, function) {
-            ("frame", "main_start" | "newgame_continue") => true,
+            ("frame", "main_start" | "newgame_continue")
+            | ("faderevent_endfade", "reloadendfade") => true,
             ("questdelayexit", "doquestdelayexit") => matches!(
                 message.and_then(|message| message.values().first()),
                 Some(storm_core::Value::String(quest)) if quest.eq_ignore_ascii_case("Sharlie_Start")

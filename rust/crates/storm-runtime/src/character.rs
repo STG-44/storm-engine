@@ -9,7 +9,12 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use equipment::{Equipment, GUN, Socket, weapon_sockets};
-use std::{cell::RefCell, collections::BTreeMap, f32::consts::TAU, rc::Rc};
+use std::{
+    cell::{Ref, RefCell},
+    collections::BTreeMap,
+    f32::consts::TAU,
+    rc::Rc,
+};
 use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityManager,
     EntityMessage, Message, ScriptScalar, Stage,
@@ -61,6 +66,8 @@ pub(crate) struct CharacterView {
     pub pose: Pose,
     pub fighting: bool,
     pub in_dialog: bool,
+    pub armed: bool,
+    pub active_seconds: f64,
     head: Option<Socket>,
     animation: Rc<CharacterAnimation>,
     frame: f32,
@@ -119,6 +126,7 @@ impl Characters {
                     fight_unarmed: false,
                     fighting: false,
                     in_dialog: false,
+                    active_seconds: 0.0,
                 }))
             })?;
         }
@@ -132,6 +140,10 @@ impl Characters {
 
     pub(crate) fn view(&self, id: EntityId) -> Option<CharacterView> {
         self.0.borrow().get(&id.raw()).cloned()
+    }
+
+    pub(crate) fn roster(&self) -> Ref<'_, BTreeMap<u64, CharacterView>> {
+        self.0.borrow()
     }
 
     fn occupied(
@@ -201,6 +213,7 @@ struct Actor {
     fight_unarmed: bool,
     fighting: bool,
     in_dialog: bool,
+    active_seconds: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -295,6 +308,8 @@ impl Actor {
                 pose: self.pose,
                 fighting: self.fighting,
                 in_dialog: self.in_dialog,
+                armed: self.fight_unarmed || self.equipment.saber_equipped(),
+                active_seconds: self.active_seconds,
                 head: model.head,
                 animation: model.source.clone(),
                 frame: model.frame(),
@@ -516,6 +531,9 @@ impl Entity for Actor {
                     .is_some_and(|nav| nav.paused(self.location)) =>
             {
                 model.seconds += delta as f32 * 0.001;
+                if self.published {
+                    self.active_seconds += f64::from(delta) * 0.001;
+                }
                 models.set_character_frame(model.id, model.frame())?;
                 self.publish_view();
             }
@@ -692,7 +710,7 @@ impl Entity for Actor {
                 message.float()?;
                 message.long()?;
                 message.long()?;
-                slot < GUN
+                let equipped = slot < GUN
                     && self.equipment.set(
                         self.models
                             .as_ref()
@@ -700,7 +718,9 @@ impl Entity for Actor {
                         context,
                         slot,
                         &name,
-                    )?
+                    )?;
+                self.publish_view();
+                equipped
             }
             SET_GUN => {
                 let name = message.string()?;
@@ -764,6 +784,7 @@ impl Entity for Actor {
                 }
                 "setfightwoweapon" => {
                     self.fight_unarmed = message.long()? != 0;
+                    self.publish_view();
                     true
                 }
                 "setfightmode" => self.set_fight_mode(message.long()? != 0),

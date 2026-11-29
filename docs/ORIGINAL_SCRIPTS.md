@@ -508,8 +508,8 @@ The script VM appends attribute reference text to strings for the
 original locator radius loop. The Rust reader accepted all 334 PTC files
 in the local game resource set, covering both versions 1.00 and 1.01.
 An offscreen Metal capture uses the original loaded models with a fixed
-diagnostic camera. The original window rendering technique, baked static
-lighting and character movement on the walk mesh remain pending.
+diagnostic camera. Baked static lighting and character movement on the
+walk mesh remain pending.
 The native `Animals` entity reads the seagull and fish-school settings
 from `animals.ini`. It plays the original seagull circling and frighten
 behavior, using `Animals.midY` from the location patch center. Stock
@@ -528,9 +528,14 @@ atlas.
 The native `CharactersGroups` entity registers groups and handles their
 sight, hearing and speaking ranges, priority, membership and relations.
 Attacks raise alarm for the affected group and its allies. Alarm fades
-during Execute. The entity saves and restores the original
-`savedata.rNNNN` relation rows. Character target selection and the
-player alarm event still need integration with the native character actors.
+during Execute and reaches scripts through `CharacterGroup_UpdateAlarm`.
+Each character can remember 32 targets. Explicit attacks and the
+staggered sight and hearing scans refresh that memory. Sight and allied
+alerts trace through location GM collision, and target checks expire
+stale entries and report distance. Selection prefers armed targets by
+distance. The original score's penalty for targets already surrounded
+by attackers depends on the pending native attack task. The entity saves
+and restores the original `savedata.rNNNN` relation rows.
 The original new-game replay passed `CreateAnimals` and initialized 17
 character groups in `My_Campus`. Saving the initialized table produced
 136 relation rows. The script VM supports `TestRef` for the character
@@ -576,9 +581,13 @@ editable dialogue responses remain pending.
 The unchanged new-game replay enters the opening ship compartment
 (`My_Campus`) and goes through all six visible nodes of Gérard's first
 conversation with the original Return binding. The last response
-starts the scripted transition to `FortFrance_town`; unloading currently
-reaches `CharactersGroups.ClearAllTargets`, which still needs character
-targeting support.
+starts the scripted transition to `FortFrance_town`. The replay clears
+character target memory, unloads the deck, and displays the original
+town loading screen. The town's root GM requests `shadow.tga`, which
+needs the original lighting-path lookup and material support.
+`ReloadEndFade` receives the configured game's loading budget so its
+location and group cleanup can finish. The later `EventLoadLocation`
+handler also needs enough budget for the starting quest's guide setup.
 
 `My_Campus` includes the gun deck in its original `camp_deck.gm` mesh.
 Its separate `camp_deck_w.gm` window model uses `LocationWindows`, which

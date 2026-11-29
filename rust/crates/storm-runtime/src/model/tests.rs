@@ -421,8 +421,7 @@ fn original_character_groups_roundtrip_and_decay_relation_state() -> Result<()> 
     Ok(())
 }
 
-#[test]
-fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> Result<()> {
+fn player_fixture() -> Result<Files> {
     let files = fixture()?;
     let resource = files.0.join("RESOURCE");
     let characters = resource.join("MODELS/Characters");
@@ -507,6 +506,132 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
         resource.join("MODELS/locators.gm"),
         with_labels(&empty, &[("rld", "entry", [1.0, 4.0, -2.0])]),
     )?;
+    Ok(files)
+}
+
+#[test]
+fn native_character_targets_expire_clear_and_follow_sight_and_hearing() -> Result<()> {
+    let files = player_fixture()?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, groups, hero, ally, enemy;
+        int alarmActive;
+        #event_handler("CharacterGroup_UpdateAlarm", "ReadAlarm");
+        #event_handler("aged", "Aged");
+        #event_handler("sight", "Sight");
+        #event_handler("hearing", "Hearing");
+        #event_handler("unload", "Unload");
+        void Main() {
+            CreateEntity(&loc,"location");
+            CreateEntity(&groups,"CharactersGroups");
+            CreateEntity(&hero,"Player");
+            CreateEntity(&ally,"NPCharacter");
+            CreateEntity(&enemy,"NPCharacter");
+            SendMessage(hero,"lss",30200,"hero","hero");
+            SendMessage(ally,"lss",30200,"hero","hero");
+            SendMessage(enemy,"lss",30200,"hero","hero");
+            SendMessage(hero,"lffff",30211,0.0,4.0,0.0,0.0);
+            SendMessage(ally,"lffff",30211,1.5,4.0,0.0,0.0);
+            SendMessage(enemy,"lffff",30211,0.0,4.0,3.0,0.0);
+            SendMessage(enemy,"llsfll",30360,0,"saber",0.1,0,0);
+            enemy.index = 41;
+            SendMessage(groups,"sis","MoveChr",hero,"Player");
+            SendMessage(groups,"sis","MoveChr",ally,"Player");
+            SendMessage(groups,"sis","MoveChr",enemy,"Guard");
+            SendMessage(groups,"ssss","SetRelation","Player","Guard","enemy");
+            SendMessage(groups,"ssf","SetGroupLook","Player",0.0);
+            SendMessage(groups,"ssf","SetGroupHear","Player",0.0);
+            SendMessage(groups,"ssf","SetGroupLook","Guard",0.0);
+            SendMessage(groups,"ssf","SetGroupHear","Guard",0.0);
+            SendMessage(groups,"siif","AddTarget",hero,enemy,0.1);
+            Report("manual",hero);
+            Report("alerted",ally);
+            if (stf(groups.distance) > 3.3 && stf(groups.distance) < 3.4) Trace("distance");
+            SendMessage(groups,"s","ClearAllTargets");
+            Report("clear",hero);
+            Report("clear ally",ally);
+            SendMessage(groups,"siif","AddTarget",hero,enemy,0.1);
+        }
+        void ReadAlarm() {
+            float alarm = GetEventData();
+            int active = GetEventData();
+            if (alarm > 0.9) alarmActive = active;
+        }
+        void Report(string label, aref who) {
+            int best = -1;
+            SendMessage(groups,"sie","GetTrg",who,&best);
+            int valid = sti(SendMessage(groups,"sii","VldTrg",who,enemy));
+            Trace(label+"="+best+"/"+valid);
+        }
+        void Aged() {
+            Trace("alarm="+alarmActive);
+            Report("expired",hero);
+        }
+        void Sight() {
+            SendMessage(groups,"ssf","SetGroupLook","Player",6.0);
+            SendMessage(groups,"si","UpdChrTrg",hero);
+            Report("seen",hero);
+            SendMessage(groups,"s","ClearAllTargets");
+            SendMessage(enemy,"lffff",30211,0.0,4.0,-3.0,0.0);
+            SendMessage(groups,"si","UpdChrTrg",hero);
+            Report("behind",hero);
+        }
+        void Hearing() {
+            SendMessage(groups,"ssf","SetGroupHear","Player",4.0);
+            SendMessage(groups,"s","ResetWaveTime");
+        }
+        void Unload() {
+            Report("heard",hero);
+            SendMessage(groups,"si","UnloadCharacter",enemy);
+            Report("unloaded",hero);
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::with_random_seed(44)?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |message| {
+        log.borrow_mut().push(message.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models)?;
+    engine.frame(0)?;
+    engine.frame(200)?;
+    for event in ["aged", "sight", "hearing"] {
+        engine.emit_event(event, &mut Message::new("", vec![])?)?;
+    }
+    for _ in 0..8 {
+        engine.frame(16)?;
+    }
+    engine.emit_event("unload", &mut Message::new("", vec![])?)?;
+    assert_eq!(
+        *trace.borrow(),
+        [
+            "manual=41/1",
+            "alerted=41/1",
+            "distance",
+            "clear=-1/0",
+            "clear ally=-1/0",
+            "alarm=1",
+            "expired=-1/0",
+            "seen=41/1",
+            "behind=-1/0",
+            "heard=41/1",
+            "unloaded=-1/0",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> Result<()> {
+    let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
     std::fs::write(
         files.0.join("main.c"),
