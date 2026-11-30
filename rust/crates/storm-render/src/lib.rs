@@ -417,7 +417,12 @@ mod tests {
 
     #[test]
     fn diagnostic_shader_validates_without_a_gpu() {
-        for shader in [DIAGNOSTIC_SHADER, model::MODEL_SHADER, model::OCEAN_SHADER] {
+        for shader in [
+            DIAGNOSTIC_SHADER,
+            model::MODEL_SHADER,
+            model::OCEAN_SHADER,
+            model::CONFIGURED_OCEAN_SHADER,
+        ] {
             let module = naga::front::wgsl::parse_str(shader).expect("valid WGSL");
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),

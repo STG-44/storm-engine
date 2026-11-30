@@ -595,8 +595,10 @@ rotation, and their two texture stages scroll independently. The fountain
 uses the first stage for color and multiplies both stages' alpha.
 The town's citizen generator checks spawn positions against live characters
 in that location. The native query uses the original vertical threshold
-and the normal or combat radius. The unchanged replay passes citizen
-placement and reaches the location's `AddRats` command.
+and the normal or combat radius. One unchanged replay reached the location's
+`AddRats` command, which remains pending. With more original NPC assets
+available, the replay completed the fade at the Saint-Pierre quay, drew
+the player camera and land HUD, and advanced through frame 260.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the
@@ -831,8 +833,12 @@ resources supply the 64 raw BGRA sea height frames to the configured `SEA`
 entity. The demo and configured engine share the TGA decoder and retained
 wave solver. Configured scripts control the two wave layers, maximum wave
 height, query distance and Stop/Realize behavior. The runtime publishes the
-surface to the same window, PNG and thumbnail renderer. It uses the existing
-water shader, depth-tests against registered models and supports an isolated
-sea draw before static models are available. The original view, reflection,
-sun-road, foam and underwater passes remain pending, along with the
-background scene and the menu interface services.
+surface to the same window, PNG and thumbnail renderer. Configured sea
+rendering also builds the original four-level animated normal volume from
+those raw frames. `Sea2.BumpScale`, `BumpSpeed`, and `SimpleSea` control
+the small ripples independently of the wave amplitudes. Saint-Pierre's
+original script caps the large waves at 0.5 and sets its bump scale to 0.3.
+Water depth still comes from the shared height field and depth-tests
+against registered models. The shader uses its preview sky for water
+reflections. The original reflection targets, sun-road, whitecap and
+underwater passes remain pending.

@@ -36,6 +36,8 @@ struct Pixel {
         * vec4(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0, 1.0, 1.0);
     let eye = camera.eye_time.xyz;
     let ray = normalize(far.xyz / far.w - eye);
+    let ray_dx = dpdx(ray);
+    let ray_dy = dpdy(ray);
     var output: Pixel;
     output.color = vec4(sky(ray), 1.0);
     output.depth = 1.0;
@@ -71,6 +73,7 @@ struct Pixel {
             fade * (-surface.z + 0.06 * cos(p.z * 0.7 + p.x * 0.18 - time * 0.8)),
         ));
         if native_sea.camera.w != 0.0 { normal = native_sea_surface(p.xz, true).yzw; }
+        normal = water_normal(p.xz, normal, ray, ray_dx, ray_dy, distance);
         let fresnel = 0.025 + 0.975 * pow(1.0 - max(dot(-ray, normal), 0.0), 5.0);
         let reflection = sky(reflect(ray, normal));
         let specular = pow(max(dot(reflect(-normalize(camera.light.xyz), normal), -ray), 0.0), 120.0);

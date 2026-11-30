@@ -85,6 +85,17 @@ pub const OCEAN_SHADER: &str = concat!(
     "\n",
     include_str!("native_sea.wgsl"),
     "\n",
+    include_str!("ocean_preview.wgsl"),
+    "\n",
+    include_str!("ocean.wgsl")
+);
+pub const CONFIGURED_OCEAN_SHADER: &str = concat!(
+    include_str!("waves.wgsl"),
+    "\n",
+    include_str!("native_sea.wgsl"),
+    "\n",
+    include_str!("ocean_bump.wgsl"),
+    "\n",
     include_str!("ocean.wgsl")
 );
 
@@ -1260,7 +1271,7 @@ impl ModelScene {
             multiview_mask: None,
             cache: None,
         });
-        let ocean = ocean::pipeline(gpu, format, &camera_layout, depth);
+        let ocean = ocean::pipeline(gpu, format, &camera_layout, None, depth);
         let mut meshes = Vec::new();
         for source in &asset.meshes {
             let vertices = bytemuck::cast_slice(&source.vertices);

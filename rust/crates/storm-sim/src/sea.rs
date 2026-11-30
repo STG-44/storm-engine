@@ -1,9 +1,11 @@
 //! Retained SEA bump-frame preparation, animation and scalar WaveXZ queries.
 //! Texture loading, weather attributes and native entity scheduling are providers.
 use anyhow::{Result, ensure};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+mod bump;
 pub mod camera;
 pub mod weather;
+pub use bump::{BUMP_MIPS, Bump, BumpVolume};
 
 pub const SIDE: usize = 128;
 pub const CELLS: usize = SIDE * SIDE;
@@ -14,6 +16,7 @@ pub const MAX_TGA_BYTES: usize = 128 * 1024;
 pub struct Frames {
     heights: Vec<Vec<u8>>,
     normals: Vec<Vec<u32>>,
+    bump: [OnceLock<Arc<BumpVolume>>; 2],
 }
 
 fn normalize(v: [f32; 3]) -> [f32; 3] {
@@ -32,6 +35,25 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
         a[0] * b[1] - a[1] * b[0],
     ]
 }
+
+fn frame_normal(frame: &[u8], index: usize) -> [f32; 3] {
+    let x = index % SIDE;
+    let y = index / SIDE;
+    let get = |dx: usize, dy: usize| {
+        f32::from(frame[((x.wrapping_add(dx)) & 127) + ((y.wrapping_add(dy)) & 127) * SIDE]) / 255.0
+    };
+    let center = get(0, 0);
+    let d0 = [-1.0, get(usize::MAX, 0) - center, 0.0];
+    let d1 = [0.0, get(0, usize::MAX) - center, -1.0];
+    let d2 = [1.0, get(1, 0) - center, 0.0];
+    let d3 = [0.0, get(0, 1) - center, 1.0];
+    let a = cross(d1, d0);
+    let b = cross(d3, d2);
+    let c = cross(d0, d3);
+    let d = cross(d2, d1);
+    normalize(std::array::from_fn(|i| ((a[i] + b[i]) + c[i]) + d[i]))
+}
+
 impl Frames {
     /// Reads the original uncompressed BGRA TGAs in their numbered order.
     /// The caller supplies file access and applies the same byte limit.
@@ -58,24 +80,7 @@ impl Frames {
             .map(|frame| {
                 (0..CELLS)
                     .map(|index| {
-                        let x = index % SIDE;
-                        let y = index / SIDE;
-                        let get = |dx: usize, dy: usize| {
-                            f32::from(
-                                frame[((x.wrapping_add(dx)) & 127)
-                                    + ((y.wrapping_add(dy)) & 127) * SIDE],
-                            ) / 255.0
-                        };
-                        let center = get(0, 0);
-                        let d0 = [-1.0, get(usize::MAX, 0) - center, 0.0];
-                        let d1 = [0.0, get(0, usize::MAX) - center, -1.0];
-                        let d2 = [1.0, get(1, 0) - center, 0.0];
-                        let d3 = [0.0, get(0, 1) - center, 1.0];
-                        let a = cross(d1, d0);
-                        let b = cross(d3, d2);
-                        let c = cross(d0, d3);
-                        let d = cross(d2, d1);
-                        let n = normalize(std::array::from_fn(|i| ((a[i] + b[i]) + c[i]) + d[i]));
+                        let n = frame_normal(frame, index);
                         let nx = (n[0] * 32767.5) as i16 as u16;
                         let nz = (n[2] * 32767.5) as i16 as u16;
                         u32::from(nx) | (u32::from(nz) << 16)
@@ -83,7 +88,11 @@ impl Frames {
                     .collect()
             })
             .collect();
-        Ok(Self { heights, normals })
+        Ok(Self {
+            heights,
+            normals,
+            bump: Default::default(),
+        })
     }
 
     /// Resource-free, intentionally synthetic inputs for numeric/render checks.
@@ -189,6 +198,7 @@ pub struct Surface {
     pub animation: Animation,
     /// Native X/Z query camera (not renderer Z).
     pub camera: [f32; 2],
+    pub bump: Option<Bump>,
     // Per layer: height[CELLS], then interleaved normal X/Z[2*CELLS].
     maps: Arc<Vec<f32>>,
 }
@@ -309,6 +319,7 @@ impl Sea {
                 parameters,
                 animation: Animation::default(),
                 camera: [0.0; 2],
+                bump: None,
                 maps: Arc::new(Vec::new()),
             },
         };
@@ -360,6 +371,12 @@ impl Sea {
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("SEA revision overflow"))?;
         let delta = delta_ms as f32 * 0.001;
+        let bump_phase = self
+            .surface
+            .bump
+            .as_ref()
+            .map(|bump| bump.next_phase(delta))
+            .transpose()?;
         let movement_y = self
             .weather
             .as_ref()
@@ -407,6 +424,9 @@ impl Sea {
         }
         self.surface.animation = a;
         self.surface.maps = Arc::new(maps);
+        if let Some(bump) = &mut self.surface.bump {
+            bump.phase = bump_phase.unwrap();
+        }
         self.revision = revision;
         if let Some(camera) = camera {
             self.surface.camera = [camera.eye[0], camera.eye[2]];

@@ -742,6 +742,9 @@ fn configured_sea_reads_all_frames_and_obeys_script_weather_and_realize_layers()
             water.MaxSeaHeight=4.0;
             water.Sea2.AnimSpeed1=4.0;
             water.Sea2.AnimSpeed2=2.0;
+            water.Sea2.BumpScale=0.3;
+            water.Sea2.BumpSpeed=2.0;
+            water.Sea2.SimpleSea=true;
             coast.id="harbor";
             coast.Edit=false;
             CreateEntity(&coast,"CoastFoam");
@@ -778,10 +781,13 @@ fn configured_sea_reads_all_frames_and_obeys_script_weather_and_realize_layers()
     );
     assert_eq!(start.parameters.amplitude, [3.0, 1.0]);
     assert_eq!(start.animation.frame, [0.0, 10.0]);
+    let bump = start.bump.as_ref().expect("SEA has separate bump settings");
+    assert_eq!((bump.scale, bump.phase, bump.simple), (0.3, 0.0, true));
     assert!((start.sample(12.0, -53.0)?.height - 30.0 / 255.0).abs() < 1e-7);
     engine.frame(250)?;
     let surface = engine.host.sea_draw().expect("advancing SEA draw");
     assert_eq!(surface.animation.frame, [1.0, 10.5]);
+    assert_eq!(surface.bump.as_ref().unwrap().phase, 0.5);
     assert!((surface.sample(12.0, -53.0)?.height - 40.5 / 255.0).abs() < 1e-7);
 
     let mut event = Message::new("", vec![])?;
@@ -803,6 +809,7 @@ fn configured_sea_reads_all_frames_and_obeys_script_weather_and_realize_layers()
     engine.emit_event("resume", &mut event)?;
     engine.frame(250)?;
     assert_eq!(engine.host.sea_draw().unwrap().animation.frame, [2.0, 11.0]);
+    assert_eq!(engine.host.sea_draw().unwrap().bump.unwrap().phase, 0.0);
     assert_eq!(engine.host.coast_foam_draws().len(), 1);
     engine.emit_event("erase", &mut event)?;
     engine.frame(250)?;

@@ -1,5 +1,11 @@
-use super::{CameraUniform, Gpu, OCEAN_SHADER, OrbitCamera, WaveUniform, depth_view, native_sea};
+mod bump;
+
+use super::{
+    CONFIGURED_OCEAN_SHADER, CameraUniform, Gpu, OCEAN_SHADER, OrbitCamera, WaveUniform,
+    depth_view, native_sea,
+};
 use anyhow::Result;
+use bump::BumpBinding;
 use storm_sim::sea::{CELLS, Surface};
 use wgpu::util::DeviceExt;
 
@@ -7,16 +13,25 @@ pub(super) fn pipeline(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     layout: &wgpu::BindGroupLayout,
+    bump: Option<&wgpu::BindGroupLayout>,
     depth: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
     let device = &gpu.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Ocean surface shader"),
-        source: wgpu::ShaderSource::Wgsl(OCEAN_SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(
+            if bump.is_some() {
+                CONFIGURED_OCEAN_SHADER
+            } else {
+                OCEAN_SHADER
+            }
+            .into(),
+        ),
     });
+    let groups = [Some(layout), bump];
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Ocean camera layout"),
-        bind_group_layouts: &[Some(layout)],
+        bind_group_layouts: &groups[..if bump.is_some() { 2 } else { 1 }],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -54,6 +69,7 @@ pub struct OceanRenderer {
     camera: wgpu::Buffer,
     maps: wgpu::Buffer,
     parameters: wgpu::Buffer,
+    bump: BumpBinding,
     depth: Option<([u32; 2], wgpu::TextureView)>,
 }
 
@@ -115,12 +131,20 @@ impl OceanRenderer {
                 })
                 .as_slice(),
         });
+        let bump = BumpBinding::new(gpu);
         Self {
-            pipeline: pipeline(gpu, format, &layout, Some(super::opaque_depth())),
+            pipeline: pipeline(
+                gpu,
+                format,
+                &layout,
+                Some(&bump.layout),
+                Some(super::opaque_depth()),
+            ),
             group,
             camera,
             maps,
             parameters,
+            bump,
             depth: None,
         }
     }
@@ -142,6 +166,7 @@ impl OceanRenderer {
         // WaveXZ uses the native camera's X/Z, with the renderer's Z reflected.
         parameters.camera[..2].copy_from_slice(&[camera.eye_time[0], -camera.eye_time[2]]);
         parameters.bounds[1] = if painted_sky { 1.0 } else { 0.0 };
+        self.bump.prepare(gpu, surface.bump.as_ref());
         gpu.queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         gpu.queue
@@ -160,6 +185,7 @@ impl OceanRenderer {
 
     pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(1, &self.bump.group, &[]);
         pass.set_pipeline(&self.pipeline);
         pass.draw(0..3, 0..1);
     }
@@ -207,6 +233,64 @@ mod tests {
                 .any(|pixel| pixel != &first.rgba[..4])
         );
         assert_ne!(first.rgba, later.rgba);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU or software Vulkan"]
+    fn configured_water_animates_bump_even_when_geometry_is_flat() -> Result<()> {
+        let instance = create_instance(wgpu::Backends::PRIMARY)?;
+        let gpu = pollster::block_on(Gpu::request(&instance, None))?;
+        let mut sea = Sea::new(
+            std::sync::Arc::new(Frames::fixture()),
+            Parameters {
+                amplitude: [0.0; 2],
+                animation_speed: [0.0; 2],
+                move_speed: [[0.0; 2]; 2],
+                ..Default::default()
+            },
+        )?;
+        let mut ocean = OceanRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let camera = OrbitCamera::from_native_view(
+            [0.0, 6.0, 0.0],
+            [0.0, 1.0, 8.0],
+            [0.0, 1.0, 0.0],
+            1.285,
+            [0.115, 8000.0],
+        )?;
+        let size = [128, 96];
+        let mut draw = |surface: &Surface| {
+            render_offscreen_with(&gpu, size[0], size[1], 0.0, |encoder, target| {
+                super::super::ModelScene::draw_models_with_sea(
+                    &mut [],
+                    &gpu,
+                    encoder,
+                    target,
+                    size,
+                    0.0,
+                    &camera,
+                    &mut ocean,
+                    surface,
+                )
+            })
+        };
+        let baseline = draw(sea.surface())?;
+        sea.enable_weather();
+        let first = draw(sea.surface())?;
+        sea.advance(250)?;
+        let later = draw(sea.surface())?;
+        assert_eq!(sea.surface().sample(1.0, 8.0)?.height, 0.0);
+        assert_ne!(baseline.rgba, first.rgba);
+        let changed = first
+            .rgba
+            .chunks_exact(4)
+            .zip(later.rgba.chunks_exact(4))
+            .filter(|(a, b)| a[0].abs_diff(b[0]) > 1)
+            .count();
+        assert!(
+            changed > 100,
+            "animated bump changed {changed} red-channel pixels"
+        );
         Ok(())
     }
 }

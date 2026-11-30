@@ -1,4 +1,4 @@
-//! Numeric surface branches of original SEA::AttributeChanged.
+//! Surface and bump animation branches of original SEA::AttributeChanged.
 //! Visual/fog/resource callbacks remain outside this scalar surface controller.
 use super::*;
 use storm_core::{AttributeId, AttributeStore};
@@ -80,6 +80,7 @@ impl Sea {
     /// Enable original attribute-driven behavior from the current edit defaults.
     pub fn enable_weather(&mut self) {
         if self.weather.is_none() {
+            self.surface.bump = Some(Bump::new(self.frames.clone()));
             self.weather = Some(Weather {
                 raw_amplitude: self.surface.parameters.amplitude,
                 max_height: 20.0,
@@ -140,6 +141,18 @@ impl Sea {
         let w = candidate.weather.as_mut().unwrap();
         let f = || store.as_float(changed, None, 0.0);
         if parent == "sea2" {
+            if let Some(bump) = &mut candidate.surface.bump {
+                match name.as_str() {
+                    "bumpscale" => bump.scale = f(),
+                    "bumpspeed" => bump.speed = f(),
+                    "simplesea" => bump.simple = store.as_dword(changed, None, 0) != 0,
+                    _ => {}
+                }
+                ensure!(
+                    [bump.scale, bump.speed].into_iter().all(f32::is_finite),
+                    "non-finite SEA bump settings"
+                );
+            }
             let index = match name.as_str() {
                 "amp1" | "animspeed1" | "scale1" | "movespeed1" => Some(0),
                 "amp2" | "animspeed2" | "scale2" | "movespeed2" => Some(1),
