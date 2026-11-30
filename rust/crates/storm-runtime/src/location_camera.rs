@@ -88,6 +88,13 @@ impl Cameras {
             .flatten()
     }
 
+    pub(crate) fn movement_locked(&self, entities: &EntityManager) -> Option<EntityId> {
+        let camera = self.get(entities.first_id(CLASS)?)?;
+        let camera = camera.borrow();
+        (!camera.sleeping && matches!(camera.mode, Mode::Free) && entities.is_valid(camera.target))
+            .then_some(camera.target)
+    }
+
     pub(crate) fn execute(
         &self,
         id: EntityId,

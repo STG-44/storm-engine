@@ -1,16 +1,19 @@
 //! Native location character ownership, animated models, and spawn messages.
 mod equipment;
+mod movement;
 
 use crate::{
     GameDirectory, NativeHost,
     character_animation::{Action, CharacterAnimation, CharacterAnimations},
+    controls::Controls,
     location::LocationNavigation,
     model::{IDENTITY, Models},
 };
 use anyhow::{Context, Result, bail};
 use equipment::{Equipment, GUN, Socket, weapon_sockets};
+use movement::{Input, Motor};
 use std::{
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     collections::BTreeMap,
     f32::consts::TAU,
     rc::Rc,
@@ -71,13 +74,17 @@ pub(crate) struct CharacterView {
     head: Option<Socket>,
     animation: Rc<CharacterAnimation>,
     frame: f32,
+    render_angle: f32,
 }
 
 impl CharacterView {
     pub(crate) fn eyes(&self) -> [f32; 3] {
         let eye = self.animation.skinning().attachment_matrices(
             self.frame,
-            pose_matrix(self.pose),
+            pose_matrix(Pose {
+                angle: self.render_angle,
+                ..self.pose
+            }),
             [self.head],
         )[0];
         eye.map_or_else(
@@ -90,12 +97,20 @@ impl CharacterView {
     }
 }
 
+#[derive(Default)]
+struct CharacterState {
+    roster: RefCell<BTreeMap<u64, CharacterView>>,
+    owners: RefCell<BTreeMap<u64, EntityId>>,
+    input: Cell<Input>,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Characters(Rc<RefCell<BTreeMap<u64, CharacterView>>>);
+pub(crate) struct Characters(Rc<CharacterState>);
 
 impl Characters {
     pub(crate) fn register(&self, host: &mut NativeHost, game: GameDirectory) -> Result<()> {
         for class in ["Player", "NPCharacter"] {
+            let player = class == "Player";
             let characters = self.clone();
             let models = host.models.clone();
             let navigation = host.location_navigation.clone();
@@ -119,7 +134,12 @@ impl Characters {
                     detectors: Vec::new(),
                     male: true,
                     fight_level: 0.0,
-                    task: IdleTask::Stay,
+                    task: if player {
+                        IdleTask::None
+                    } else {
+                        IdleTask::Stay
+                    },
+                    motor: player.then(Motor::default),
                     tasks: Vec::new(),
                     fight_locked: false,
                     fight_unarmed: false,
@@ -134,15 +154,27 @@ impl Characters {
     }
 
     pub(crate) fn pose(&self, id: EntityId) -> Option<Pose> {
-        self.0.borrow().get(&id.raw()).map(|view| view.pose)
+        self.roster().get(&id.raw()).map(|view| view.pose)
     }
 
     pub(crate) fn view(&self, id: EntityId) -> Option<CharacterView> {
-        self.0.borrow().get(&id.raw()).cloned()
+        self.roster().get(&id.raw()).cloned()
     }
 
     pub(crate) fn roster(&self) -> Ref<'_, BTreeMap<u64, CharacterView>> {
-        self.0.borrow()
+        self.0.roster.borrow()
+    }
+
+    pub(crate) fn prepare_input(&self, controls: &Controls, locked: Option<EntityId>) {
+        self.0.input.set(Input::read(controls, locked));
+    }
+
+    pub(crate) fn retire_location(&self, location: EntityId, manager: &mut EntityManager) {
+        for (&id, owner) in self.0.owners.borrow().iter() {
+            if *owner == location {
+                manager.erase(EntityId::from_raw(id));
+            }
+        }
     }
 
     pub(crate) fn occupied(
@@ -152,7 +184,7 @@ impl Characters {
         position: [f32; 3],
         manager: &EntityManager,
     ) -> bool {
-        self.0.borrow().iter().any(|(&id, view)| {
+        self.roster().iter().any(|(&id, view)| {
             if view.location != location
                 || id == ignore.raw()
                 || !manager.is_valid(EntityId::from_raw(id))
@@ -172,6 +204,7 @@ struct Playback {
     id: EntityId,
     source: Rc<CharacterAnimation>,
     idle: Option<Action>,
+    travel: Option<Action>,
     selected: Option<Action>,
     sockets: [[Option<Socket>; 2]; 3],
     head: Option<Socket>,
@@ -180,13 +213,16 @@ struct Playback {
 
 impl Playback {
     fn frame(&self) -> f32 {
-        self.selected.or(self.idle).map_or(0.0, |action| {
-            action.frame(
-                self.seconds,
-                self.source.skeleton.fps,
-                self.selected.is_none(),
-            )
-        })
+        self.selected
+            .or(self.travel)
+            .or(self.idle)
+            .map_or(0.0, |action| {
+                action.frame(
+                    self.seconds,
+                    self.source.skeleton.fps,
+                    self.selected.is_none() && self.travel.is_none(),
+                )
+            })
     }
 }
 
@@ -208,6 +244,7 @@ struct Actor {
     male: bool,
     fight_level: f32,
     task: IdleTask,
+    motor: Option<Motor>,
     tasks: Vec<IdleTask>,
     fight_locked: bool,
     fight_unarmed: bool,
@@ -258,7 +295,7 @@ impl Actor {
         }
         let (sin, cos) = self.pose.angle.sin_cos();
         let field_of_view = 15.0_f32.to_radians().cos();
-        let characters = self.characters.0.borrow();
+        let characters = self.characters.roster();
         characters
             .iter()
             .filter_map(|(&raw, view)| {
@@ -313,9 +350,20 @@ impl Actor {
                 head: model.head,
                 animation: model.source.clone(),
                 frame: model.frame(),
+                render_angle: self.render_pose().angle,
             };
-            self.characters.0.borrow_mut().insert(self.id.raw(), view);
+            self.characters
+                .0
+                .roster
+                .borrow_mut()
+                .insert(self.id.raw(), view);
         }
+    }
+
+    fn render_pose(&self) -> Pose {
+        self.motor
+            .as_ref()
+            .map_or(self.pose, |motor| motor.render_pose(self.pose))
     }
 
     fn load_model(
@@ -341,10 +389,11 @@ impl Actor {
         let geometry = Geometry::read(&bytes)?;
         let id = context.manager.create("MODELR", context.store, None)?;
         let idle = source.action("idle_1").or_else(|| source.action("idle"));
-        let model = Playback {
+        let mut model = Playback {
             id,
             source,
             idle,
+            travel: None,
             selected: None,
             sockets: weapon_sockets(&geometry),
             head: geometry.attachment("camera"),
@@ -361,6 +410,12 @@ impl Actor {
         if let Err(error) = install {
             context.manager.erase(id);
             return Err(error);
+        }
+        if let Some(motor) = &mut self.motor {
+            let actions = self
+                .root
+                .and_then(|root| context.store.child(root, "actions"));
+            motor.configure(&mut model, context.store, actions);
         }
         if let Some(old) = self.model.replace(model) {
             context.manager.erase(old.id);
@@ -386,6 +441,9 @@ impl Actor {
             pose.position[1] = pose.position[1].max(bearing);
         }
         self.models()?.set_matrix(model.id, pose_matrix(pose))?;
+        if let Some(motor) = &mut self.motor {
+            motor.teleport();
+        }
         self.pose = pose;
         self.published = true;
         self.publish_view();
@@ -489,6 +547,11 @@ impl Entity for Actor {
         self.root = context.attributes;
         context.manager.add_to_layer(0, self.id, 20)?;
         context.manager.add_to_layer(REALIZE, self.id, 65550)?;
+        self.characters
+            .0
+            .owners
+            .borrow_mut()
+            .insert(self.id.raw(), self.location);
         Ok(true)
     }
 
@@ -497,7 +560,8 @@ impl Entity for Actor {
             context.manager.erase(model.id);
         }
         self.equipment.clear(context.manager);
-        self.characters.0.borrow_mut().remove(&self.id.raw());
+        self.characters.0.roster.borrow_mut().remove(&self.id.raw());
+        self.characters.0.owners.borrow_mut().remove(&self.id.raw());
         Ok(())
     }
 
@@ -512,6 +576,9 @@ impl Entity for Actor {
             model.idle = idle
                 .and_then(|name| model.source.action(name))
                 .or_else(|| model.source.action("idle_1"));
+            if let Some(motor) = &mut self.motor {
+                motor.configure(model, store, Some(changed));
+            }
             if model.selected.is_none() {
                 model.seconds = 0.0;
             }
@@ -520,6 +587,7 @@ impl Entity for Actor {
     }
 
     fn process_stage_checked(&mut self, stage: Stage, delta: u32) -> Result<()> {
+        let pose = self.render_pose();
         let (Some(model), Some(models)) = (&mut self.model, &self.models) else {
             return Ok(());
         };
@@ -530,7 +598,41 @@ impl Entity for Actor {
                     .as_ref()
                     .is_some_and(|nav| nav.paused(self.location)) =>
             {
-                model.seconds += delta as f32 * 0.001;
+                let mut remaining = delta;
+                let input = self.characters.0.input.get();
+                if self.published
+                    && let Some(motor) = &mut self.motor
+                {
+                    if matches!(self.task, IdleTask::None)
+                        && !self.in_dialog
+                        && model.selected.is_none()
+                        && input.locked != Some(self.id)
+                        && let Some(patch) = self
+                            .navigation
+                            .as_ref()
+                            .and_then(|nav| nav.patch(self.location))
+                    {
+                        // Location gives its supervisor at most 100 ms per update.
+                        while remaining != 0 {
+                            let millis = remaining.min(100);
+                            let elapsed = millis as f32 * 0.001;
+                            motor.step(
+                                model,
+                                &mut self.pose,
+                                &patch,
+                                input,
+                                self.fighting,
+                                elapsed,
+                            );
+                            model.seconds += elapsed;
+                            remaining -= millis;
+                        }
+                    } else {
+                        motor.stop(model);
+                    }
+                    models.set_matrix(model.id, pose_matrix(motor.render_pose(self.pose)))?;
+                }
+                model.seconds += remaining as f32 * 0.001;
                 if self.published {
                     self.active_seconds += f64::from(delta) * 0.001;
                 }
@@ -540,7 +642,7 @@ impl Entity for Actor {
             Stage::Realize
                 if self.published && !self.fight_unarmed && models.visible_to_camera(model.id) =>
             {
-                self.equipment.realize(models, model, self.pose)?;
+                self.equipment.realize(models, model, pose)?;
             }
             _ => {}
         }
@@ -622,7 +724,7 @@ impl Entity for Actor {
                     context.manager.remove_from_layer(REALIZE, model.id)?;
                 }
                 self.published = false;
-                self.characters.0.borrow_mut().remove(&self.id.raw());
+                self.characters.0.roster.borrow_mut().remove(&self.id.raw());
                 true
             }
             ADD_DETECTOR => {

@@ -281,6 +281,10 @@ impl Controls {
         self.named_state(name) == State::Activated
     }
 
+    pub(crate) fn active(&self, name: &str) -> bool {
+        self.named_state(name) == State::Active
+    }
+
     pub fn released(&self, name: &str) -> bool {
         self.named_state(name) == State::Deactivated
     }

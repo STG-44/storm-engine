@@ -510,6 +510,176 @@ fn player_fixture() -> Result<Files> {
 }
 
 #[test]
+fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Result<()> {
+    let files = player_fixture()?;
+    let resource = files.0.join("RESOURCE");
+    let mut header = [0_u32; 19];
+    header[0] = u32::from_le_bytes(*b"PTC ");
+    header[2] = u32::from_le_bytes(*b"1.00");
+    header[6..13].copy_from_slice(&[2, 4, 1, 1, 1, 2, 1]);
+    header[16] = 8.0_f32.to_bits();
+    header[18] = 10.0_f32.to_bits();
+    let mut patch = header
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let none = u16::MAX;
+    for triangle in [
+        [0, 2, 1, 0, none, 1, none, 0],
+        [1, 2, 3, 0, 0, none, none, 0],
+    ] {
+        patch.extend(triangle.into_iter().flat_map(u16::to_le_bytes));
+    }
+    for vertex in [
+        [0.0_f32; 3],
+        [8.0, 0.0, 0.0],
+        [0.0, 0.0, 10.0],
+        [8.0, 0.0, 10.0],
+        [0.0, 1.0, 0.0],
+    ] {
+        patch.extend(vertex.into_iter().flat_map(f32::to_le_bytes));
+    }
+    patch.extend([0_u32, 2].into_iter().flat_map(u32::to_le_bytes));
+    patch.extend([0, 0, 1, 0, 0xff, 0xff]);
+    std::fs::write(resource.join("MODELS/quay.ptc"), patch)?;
+    std::fs::write(
+        resource.join("animation/hero.ani"),
+        r#"animation=hero.an
+        data = "Turn speed", "5.5"
+        [idle_1]
+        start_time=0
+        end_time=1
+        [walk]
+        loop=true
+        start_time=1
+        end_time=2
+        data = "Blend time", "0.3"
+        data = "Walk speed", "1.8"
+        [run]
+        loop=true
+        start_time=2
+        end_time=3
+        data = "Walk speed", "5.5"
+        [back walk]
+        loop=true
+        type=reverse
+        start_time=1
+        end_time=2
+        data = "Walk speed", "-1.0"
+        "#,
+    )?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, visitor;
+        #event_handler("place", "Place");
+        #event_handler("dialog", "Dialog");
+        #event_handler("replace_location", "ReplaceLocation");
+        void Spawn() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"ls",30120,"quay");
+            CreateEntity(&player,"Player");
+            SendMessage(player,"lss",30200,"hero","hero");
+            SendMessage(player,"lffff",30211,2.0,0.0,2.0,0.0);
+        }
+        void Main() {
+            Spawn();
+            CreateEntity(&visitor,"NPCharacter");
+            MapControl(CreateControl("ChrForward"),87);
+            MapControl(CreateControl("ChrBackward"),83);
+            MapControl(CreateControl("ChrRun"),16);
+            MapControl(CreateControl("ChrStrafeRight"),68);
+            MapControl(CreateControl("ChrTurnH"),256);
+        }
+        void Place() { SendMessage(player,"lffff",30211,7.8,0.0,6.0,0.0); }
+        void Dialog() { SendMessage(player,"lsl",30373,"InDialog",true); }
+        void ReplaceLocation() { DeleteClass(&loc); Spawn(); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    let button = |engine: &mut crate::Engine, code, pressed| {
+        engine.control_input(crate::ControlInput::Button { code, pressed });
+    };
+    let position = |engine: &crate::Engine| {
+        let id = engine.host.entities.first_id("Player").unwrap();
+        engine.host.characters.as_ref().unwrap().pose(id).unwrap()
+    };
+    let frames = |engine: &mut crate::Engine, steps, delta| -> Result<()> {
+        for _ in 0..steps {
+            engine.frame(delta)?;
+        }
+        Ok(())
+    };
+    engine.frame(0)?;
+    button(&mut engine, 16, true);
+    button(&mut engine, 87, true);
+    engine.frame(0)?;
+    frames(&mut engine, 3, 100)?;
+    let walk = position(&engine);
+    assert!(
+        (walk.position[2] - 2.36).abs() < 1e-5,
+        "walk position {:?}, frame {:?}",
+        walk.position,
+        models.draws()?[0].character_frame
+    );
+    assert!((1.0..2.0).contains(&models.draws()?[0].character_frame.unwrap()));
+    button(&mut engine, 16, false);
+    engine.frame(0)?;
+    frames(&mut engine, 3, 100)?;
+    let run = position(&engine);
+    assert!(run.position[2] - walk.position[2] > 1.1);
+    assert!((2.0..3.0).contains(&models.draws()?[0].character_frame.unwrap()));
+    button(&mut engine, 87, false);
+    button(&mut engine, 83, true);
+    button(&mut engine, 16, true);
+    engine.frame(0)?;
+    frames(&mut engine, 2, 100)?;
+    let reversing = position(&engine);
+    frames(&mut engine, 3, 100)?;
+    assert!(position(&engine).position[2] < reversing.position[2]);
+
+    engine.emit_event("place", &mut Message::new("", vec![])?)?;
+    button(&mut engine, 83, false);
+    button(&mut engine, 87, true);
+    button(&mut engine, 68, true);
+    engine.frame(0)?;
+    frames(&mut engine, 6, 100)?;
+    let edge = position(&engine);
+    assert!(
+        edge.position[0] < 8.0 && edge.position[0] > 7.98,
+        "{:?}",
+        edge.position
+    );
+    assert!(edge.position[2] > 6.5, "{:?}", edge.position);
+    assert_eq!(edge.position[1], 0.0001);
+    assert_eq!(&models.draws()?[0].matrix[12..15], &edge.position);
+    engine.control_input(crate::ControlInput::MouseMotion { x: 20.0, y: 0.0 });
+    engine.frame(0)?;
+    engine.frame(50)?;
+    let turned = position(&engine);
+    assert!((turned.angle - 0.2).abs() < 1e-5);
+    engine.emit_event("dialog", &mut Message::new("", vec![])?)?;
+    frames(&mut engine, 4, 100)?;
+    assert_eq!(position(&engine).position, turned.position);
+    let departing_player = engine.host.entities.first_id("Player").unwrap();
+    let departing_visitor = engine.host.entities.first_id("NPCharacter").unwrap();
+    let old_model = models.draws()?[0].entity;
+    engine.emit_event("replace_location", &mut Message::new("", vec![])?)?;
+    engine.frame(0)?;
+    assert!(!engine.host.entities.is_valid(departing_player));
+    assert!(!engine.host.entities.is_valid(departing_visitor));
+    assert!(!models.live_ids()?.contains(&old_model));
+    assert_eq!(position(&engine).position, [2.0, 0.0001, 2.0]);
+    Ok(())
+}
+
+#[test]
 fn native_character_targets_expire_clear_and_follow_sight_and_hearing() -> Result<()> {
     let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;

@@ -200,6 +200,14 @@ impl Engine {
     }
 
     fn execute_entities(&mut self, delta_ms: u32) -> Result<()> {
+        if let Some(characters) = &self.host.characters {
+            let locked = self
+                .host
+                .location_cameras
+                .as_ref()
+                .and_then(|cameras| cameras.movement_locked(&self.host.entities));
+            characters.prepare_input(&self.host.controls, locked);
+        }
         if let Some(animals) = &self.host.animals {
             animals.update_view(&self.host);
         }

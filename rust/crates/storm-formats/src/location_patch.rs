@@ -53,13 +53,12 @@ impl LocationPatch {
                 let nz = ex - sx;
                 x * nx + z * nz <= sx * nx + sz * nz
             });
-            let [nx, ny, nz] = self.normals[usize::from(triangle.normal)];
-            if !inside || ny == 0.0 {
+            if !inside {
                 continue;
             }
-            let [sx, sy, sz] = points[0];
-            let d = nx * sx + ny * sy + nz * sz;
-            let height = (f64::from(d - nx * x - nz * z) / f64::from(ny) + 0.0001) as f32;
+            let Some(height) = self.floor(usize::from(index), x, z) else {
+                continue;
+            };
             let difference = (y - height).abs();
             if difference < distance {
                 distance = difference;
@@ -67,6 +66,19 @@ impl LocationPatch {
             }
         }
         nearest
+    }
+
+    /// Height of an already selected triangle, including the native bearing offset.
+    pub fn floor(&self, node: usize, x: f32, z: f32) -> Option<f32> {
+        let triangle = self.triangles.get(node)?;
+        let [nx, ny, nz] = self.normals[usize::from(triangle.normal)];
+        if ny == 0.0 {
+            return None;
+        }
+        let [sx, sy, sz] = self.vertices[usize::from(triangle.vertices[0])];
+        let plane = nx * sx + ny * sy + nz * sz;
+        let height = (f64::from(plane - nx * x - nz * z) / f64::from(ny) + 0.0001) as f32;
+        height.is_finite().then_some(height)
     }
 
     pub fn vertex_center(&self) -> [f32; 3] {

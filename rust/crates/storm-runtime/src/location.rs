@@ -16,6 +16,7 @@ use storm_formats::{
 };
 
 mod collision;
+pub(crate) mod walk;
 pub(crate) use collision::LocationCollisions;
 
 #[derive(Clone, Default)]
@@ -338,6 +339,7 @@ impl Entity for Location {
     }
 
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
+        self.characters.retire_location(self.id, context.manager);
         self.collisions.remove(self.id);
         self.navigation.0.borrow_mut().remove(&self.id.raw());
         for id in self.children.drain(..).chain(self.grass.take()) {

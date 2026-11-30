@@ -554,8 +554,16 @@ quest, which iterates the full character roster on entry to `My_Campus`.
 The unchanged new-game scripts loaded `Sharle_1` with `man_A` and placed
 the player at `rld.loc2`, using the authored walk mesh for deck height.
 The native actors handle the `None` and `Stay` tasks, task stack and
-dialog and fight locks used during this entry. Scripted pathfinding and
-combat remain pending.
+dialog and fight locks used during this entry. Unloading a location
+retires its characters, including those with no published model.
+
+The desktop `Player` reads the original movement bindings, uses the
+movement speeds and turn rates authored in ANI actions, and selects the
+walk, run, reverse, and stair clips. It traverses adjacent PTC triangles,
+uses the current surface height, and slides at the boundary of the patch.
+Movement respects dialogue, location pause, and the free camera lock.
+Scripted pathfinding, character-to-character pushing, skeletal crossfades,
+swimming and combat actions remain pending.
 
 `LocationCamera` follows the target, shortens its arm using the angular
 collision volume against location GM triangles, and blends to fixed
@@ -599,6 +607,9 @@ and the normal or combat radius. One unchanged replay reached the location's
 `AddRats` command, which remains pending. With more original NPC assets
 available, the replay completed the fade at the Saint-Pierre quay, drew
 the player camera and land HUD, and advanced through frame 260.
+The original W binding then moved Charles 1.85 units along the quay
+while the run animation and follow camera updated. He returned to a
+stationary pose after W was released.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the

@@ -1,7 +1,7 @@
 //! CharacterAnimationKipper keeps the two base animation sets resident.
 use crate::{
     GameDirectory, NativeHost, ScriptEncoding,
-    config::{ini_field, root_fields},
+    config::{ini_field, ini_section, root_fields},
 };
 use anyhow::{Context, Result};
 use std::{
@@ -72,6 +72,43 @@ impl CharacterAnimation {
                 .is_some_and(|text| text.eq_ignore_ascii_case("true") || text == "1"),
             reverse: field("type").is_some_and(|text| text.eq_ignore_ascii_case("reverse")),
         })
+    }
+
+    pub(crate) fn action_data<const N: usize>(
+        &self,
+        section: Option<&str>,
+        keys: [&str; N],
+        mut values: [f32; N],
+    ) -> [f32; N] {
+        let mut selected = section.is_none();
+        for line in self.descriptor.lines().map(str::trim_ascii) {
+            if let Some(name) = ini_section(line) {
+                if selected {
+                    break;
+                }
+                selected = section.is_some_and(|section| name.eq_ignore_ascii_case(section));
+            } else if selected
+                && let Some((field, data)) = line.split_once('=')
+                && field.trim_ascii().eq_ignore_ascii_case("data")
+                && let Some((key, value)) = data
+                    .trim_ascii()
+                    .strip_prefix('"')
+                    .and_then(|s| s.split_once('"'))
+                && let Some(index) = keys
+                    .iter()
+                    .position(|label| key.eq_ignore_ascii_case(label))
+                && let Some((value, _)) = value
+                    .trim_ascii_start()
+                    .strip_prefix(',')
+                    .and_then(|s| s.trim_ascii_start().strip_prefix('"'))
+                    .and_then(|s| s.split_once('"'))
+                && let Ok(value) = value.trim_ascii().parse::<f32>()
+                && value.is_finite()
+            {
+                values[index] = value;
+            }
+        }
+        values
     }
 
     pub(crate) fn skinning(&self) -> Arc<Skeleton> {
