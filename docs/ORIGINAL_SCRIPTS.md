@@ -570,9 +570,12 @@ The nearby-character query supports the original distance, view sector
 and GM visibility tests, and fills the script's output array. The
 forward locator query can find a free waypoint when the best one is
 occupied. Character sound aliases reach the desktop mixer through the
-original message formats. Positional character audio, native follow
-tasks, character-to-character pushing, skeletal crossfades, swimming
-and combat actions remain pending.
+original message formats. After preparing every actor's movement, the
+location resolves body contact with the original walking and combat
+radii and displacement shares. The resulting movement still traverses
+the PTC patch. Persistent contact emits `Location_CharacterColThreshold`.
+Positional character audio, native follow tasks, steering around nearby
+actors, skeletal crossfades, swimming and combat actions remain pending.
 
 `LocationCamera` follows the target, shortens its arm using the angular
 collision volume against location GM triangles, and blends to fixed
@@ -619,6 +622,8 @@ the player camera and land HUD, and advanced through frame 260.
 The original W binding then moved Charles 1.85 units along the quay
 while the run animation and follow camera updated. He returned to a
 stationary pose after W was released.
+In a controlled contact check on the same original quay, walking Charles
+into a stationary NPC displaced that actor and restored a 0.70-unit gap.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the

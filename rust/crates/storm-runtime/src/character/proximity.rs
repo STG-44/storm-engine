@@ -1,10 +1,8 @@
 //! Location queries used by the original character AI scripts.
-use super::{Actor, CharacterView};
+use super::{Actor, CharacterView, HEIGHT, radius};
 use anyhow::Result;
 use glam::{Vec2, Vec3};
 use storm_core::{EntityId, EntityMessage, Message, ScriptScalar};
-
-const HEIGHT: f32 = 1.8;
 
 impl Actor {
     pub(super) fn find_near_characters(
@@ -14,13 +12,13 @@ impl Actor {
     ) -> Result<()> {
         let results = message.script_variable()?;
         let count = message.script_variable()?;
-        let radius = message.float()?;
+        let search_radius = message.float()?;
         let vertical_angle = message.float()?;
         let horizontal_angle = message.float()?;
         let near_plane = message.float()?;
         let check_visibility = message.long()? != 0;
         let sort = message.long()? != 0;
-        if radius < 0.0 {
+        if search_radius < 0.0 {
             return count.set(ScriptScalar::Int(0));
         }
 
@@ -48,13 +46,13 @@ impl Actor {
                 let squared_distance = horizontal.length_squared();
                 let dy = HEIGHT * 0.5 - offset.y;
                 let vertical_gap = 0.0_f32.max(-dy).max(dy - HEIGHT);
-                if squared_distance > radius * radius
+                if squared_distance > search_radius * search_radius
                     || vertical_gap * vertical_gap > squared_distance * height_range * height_range
                 {
                     return None;
                 }
                 if horizontal_angle > 0.0 && squared_distance > 1.0 {
-                    let target_radius = if target.fighting { 1.5 } else { 0.7 };
+                    let target_radius = radius(target.fighting);
                     let ahead = horizontal.dot(forward);
                     let side = horizontal.dot(right);
                     if (side * edge_cos).abs() > ahead * edge_sin + target_radius

@@ -1,5 +1,5 @@
 //! PC movement inputs, authored locomotion actions and ground contact.
-use super::{Playback, Pose, Travel};
+use super::{Playback, Pose, Travel, supervisor::Body};
 use crate::{character_animation::Action, controls::Controls, location::walk};
 use glam::Vec3;
 use std::{
@@ -96,6 +96,15 @@ pub(super) enum Guidance {
     Blocked,
 }
 
+pub(super) struct Motion {
+    pub body: Body,
+    start: Vec3,
+    forward: Vec3,
+    node: usize,
+    input: Input,
+    elapsed: f32,
+}
+
 pub(super) struct Motor {
     profiles: [Option<Profile>; Gait::ACTIONS.len()],
     gait: Gait,
@@ -184,18 +193,15 @@ impl Motor {
         }
     }
 
-    pub fn step(
+    pub fn propose(
         &mut self,
-        model: &mut Playback,
         pose: &mut Pose,
         patch: &Rc<LocationPatch>,
         input: Input,
         fighting: bool,
         elapsed: f32,
-    ) {
-        let Some(node) = self.ground_node(patch, *pose) else {
-            return;
-        };
+    ) -> Option<Motion> {
+        let node = self.ground_node(patch, *pose)?;
         let speed = self.speed.advance(elapsed);
         let turn = self.turn.advance(elapsed) * elapsed;
         let (sin, cos) = pose.angle.sin_cos();
@@ -214,24 +220,54 @@ impl Motor {
         self.strafe_velocity = approach(self.strafe_velocity, strafe_velocity, easing);
 
         let start = Vec3::from_array(pose.position);
-        self.vy -= 9.8 * elapsed;
-        let goal = start
+        let position = start
             + forward * (speed * elapsed)
-            + right * ((speed.abs() * strafe * 0.8 + self.strafe_velocity * 0.9) * elapsed)
-            + Vec3::Y * (self.vy * elapsed);
+            + right * ((speed.abs() * strafe * 0.8 + self.strafe_velocity * 0.9) * elapsed);
+        pose.angle += input.turn.clamp(-turn, turn);
+        Some(Motion {
+            body: Body {
+                position,
+                moving: input.moving && !(fighting && input.back),
+                fighting,
+                touching: false,
+            },
+            start,
+            forward,
+            node,
+            input,
+            elapsed,
+        })
+    }
+
+    pub fn finish(
+        &mut self,
+        model: &mut Playback,
+        pose: &mut Pose,
+        patch: &LocationPatch,
+        motion: Motion,
+    ) {
+        let Motion {
+            body,
+            start,
+            forward,
+            node,
+            input,
+            elapsed,
+        } = motion;
+        let fighting = body.fighting;
+        self.vy -= 9.8 * elapsed;
+        let goal = body.position + Vec3::Y * (self.vy * elapsed);
         let step = walk::advance(patch, node, start, goal);
         self.node = Some(step.node);
         pose.position = step.position.to_array();
         if step.bearing {
             self.vy = 0.0;
         }
-        pose.angle += input.turn.clamp(-turn, turn);
-
         let normal =
             Vec3::from_array(patch.normals[usize::from(patch.triangles[step.node].normal)]);
         self.slope += (normal.y - self.slope) * (elapsed * 10.0).min(1.0);
         self.no_blend = (self.no_blend - elapsed).max(0.0);
-        let gait = if !input.moving || (fighting && input.back) {
+        let gait = if !body.moving {
             Gait::Idle
         } else if fighting {
             if input.running {

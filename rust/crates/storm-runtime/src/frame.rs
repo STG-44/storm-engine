@@ -392,9 +392,9 @@ impl Engine {
         }) else {
             return Ok(());
         };
-        let Some(actors) = characters.location_actors(location) else {
+        if !characters.owns_location(location) {
             return Ok(());
-        };
+        }
         let delta = delta_ms.min(500);
         let mut message = Message::new("f", vec![MessageValue::Float(delta as f32 * 0.001)])?;
         self.runtime.emit(
@@ -409,26 +409,26 @@ impl Engine {
                 return Ok(());
             }
             let step = remaining.min(100);
-            for &actor in &actors {
-                self.host
-                    .entities
-                    .process_entity_stage(actor, Stage::Execute, step)?;
-                if let Some(notice) = characters.take_notice(actor) {
-                    let event = if notice.arrived {
-                        "Location_CharacterEndTask"
-                    } else {
-                        "Location_CharacterTaskFailure"
-                    };
-                    let mut message = Message::new(
-                        "si",
-                        vec![
-                            MessageValue::String(notice.task.into()),
-                            MessageValue::Entity(actor),
-                        ],
-                    )?;
-                    self.runtime
-                        .emit(event, &mut message, &mut self.host, self.limits)?;
+            let patch = self
+                .host
+                .location_navigation
+                .as_ref()
+                .and_then(|nav| nav.patch(location));
+            for (actor, notice) in
+                characters.execute_substep(location, patch.as_ref(), step, &self.host.entities)?
+            {
+                if !self.host.entities.is_valid(actor) {
+                    continue;
                 }
+                let mut message = Message::new(
+                    "si",
+                    vec![
+                        MessageValue::String(notice.task.into()),
+                        MessageValue::Entity(actor),
+                    ],
+                )?;
+                self.runtime
+                    .emit(notice.event, &mut message, &mut self.host, self.limits)?;
             }
             if remaining <= 100 {
                 break;

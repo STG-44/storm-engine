@@ -13,18 +13,18 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use equipment::{Equipment, GUN, Socket, weapon_sockets};
-use movement::{Guidance, Input, Motor};
+use movement::{Guidance, Input, Motion, Motor};
 use std::{
     cell::{Cell, Ref, RefCell},
     collections::BTreeMap,
     f32::consts::TAU,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityManager,
     EntityMessage, Message, ScriptScalar, Stage,
 };
-use storm_formats::geometry::Geometry;
+use storm_formats::{geometry::Geometry, location_patch::LocationPatch};
 
 const BLADE_HAND: i32 = 21011;
 const SET_MODEL: i32 = 30200;
@@ -59,6 +59,11 @@ const POP_TASK: i32 = 30402;
 const GET_TASK: i32 = 30403;
 const REALIZE: u8 = 1;
 const SUN_TRACE: u8 = 18;
+const HEIGHT: f32 = 1.8;
+
+fn radius(fighting: bool) -> f32 {
+    if fighting { 1.5 } else { 0.7 }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Pose {
@@ -105,7 +110,6 @@ impl CharacterView {
 struct CharacterState {
     roster: RefCell<BTreeMap<u64, CharacterView>>,
     rooms: RefCell<BTreeMap<u64, supervisor::Supervisor>>,
-    notices: RefCell<BTreeMap<u64, TravelNotice>>,
     input: Cell<Input>,
 }
 
@@ -123,7 +127,7 @@ impl Characters {
             let animations = host.character_animations.clone();
             let game = game.clone();
             host.entities.register_class(class, move || {
-                Ok(Box::new(Actor {
+                Ok(Box::new(ActorEntity(Rc::new(RefCell::new(Actor {
                     game: game.clone(),
                     characters: characters.clone(),
                     models: models.clone(),
@@ -151,7 +155,8 @@ impl Characters {
                     fighting: false,
                     in_dialog: false,
                     active_seconds: 0.0,
-                }))
+                    contact_time: 0.0,
+                })))))
             })?;
         }
         host.characters = Some(self.clone());
@@ -178,6 +183,10 @@ impl Characters {
         self.0.rooms.borrow_mut().entry(id.raw()).or_default();
     }
 
+    pub(crate) fn owns_location(&self, id: EntityId) -> bool {
+        self.0.rooms.borrow().contains_key(&id.raw())
+    }
+
     pub(crate) fn retire_location(&self, location: EntityId, manager: &mut EntityManager) {
         if let Some(room) = self.0.rooms.borrow_mut().remove(&location.raw()) {
             for id in room.ids() {
@@ -188,6 +197,53 @@ impl Characters {
 
     pub(crate) fn location_actors(&self, id: EntityId) -> Option<Vec<EntityId>> {
         Some(self.0.rooms.borrow().get(&id.raw())?.ids().collect())
+    }
+
+    pub(crate) fn execute_substep(
+        &self,
+        location: EntityId,
+        patch: Option<&Rc<LocationPatch>>,
+        delta: u32,
+        manager: &EntityManager,
+    ) -> Result<Vec<(EntityId, CharacterNotice)>> {
+        let actors = {
+            let rooms = self.0.rooms.borrow();
+            let Some(room) = rooms.get(&location.raw()) else {
+                return Ok(Vec::new());
+            };
+            room.actors()
+                .filter(|(id, _)| manager.is_valid(*id))
+                .filter_map(|(id, actor)| Some((id, actor.upgrade()?)))
+                .collect::<Vec<_>>()
+        };
+        let elapsed = delta as f32 * 0.001;
+        let controls = self.0.input.get();
+        let mut steps = Vec::with_capacity(actors.len());
+        let mut notices = Vec::new();
+        for (id, actor) in actors {
+            let (motion, notice) = actor
+                .try_borrow_mut()?
+                .prepare_move(patch, controls, elapsed);
+            if let Some(notice) = notice {
+                notices.push((id, notice));
+            }
+            steps.push((id, actor, motion));
+        }
+        supervisor::resolve_contacts(
+            steps
+                .iter_mut()
+                .filter_map(|(_, _, motion)| motion.as_mut().map(|motion| &mut motion.body)),
+        );
+        for (id, actor, motion) in steps {
+            if let Some(notice) =
+                actor
+                    .try_borrow_mut()?
+                    .finish_move(patch.map(Rc::as_ref), motion, delta)?
+            {
+                notices.push((id, notice));
+            }
+        }
+        Ok(notices)
     }
 
     pub(crate) fn begin_updates(&self, location: EntityId, elapsed: f32) {
@@ -204,9 +260,6 @@ impl Characters {
             .next_update()
     }
 
-    pub(crate) fn take_notice(&self, id: EntityId) -> Option<TravelNotice> {
-        self.0.notices.borrow_mut().remove(&id.raw())
-    }
     pub(crate) fn occupied(
         &self,
         location: EntityId,
@@ -223,9 +276,8 @@ impl Characters {
             }
             let [dx, dy, dz] =
                 std::array::from_fn(|axis| position[axis] - view.pose.position[axis]);
-            let radius = if view.fighting { 1.5 } else { 0.7 };
             // Supervisor::CheckPosition compares squared horizontal distance to a scaled radius.
-            dy.abs() <= 1.8 * 0.8 && dx * dx + dz * dz <= radius * 0.8
+            dy.abs() <= HEIGHT * 0.8 && dx * dx + dz * dz <= radius(view.fighting) * 0.8
         })
     }
 }
@@ -284,6 +336,7 @@ struct Actor {
     fighting: bool,
     in_dialog: bool,
     active_seconds: f64,
+    contact_time: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -311,9 +364,9 @@ struct Travel {
     running: bool,
 }
 
-pub(crate) struct TravelNotice {
+pub(crate) struct CharacterNotice {
     pub task: &'static str,
-    pub arrived: bool,
+    pub event: &'static str,
 }
 
 impl Actor {
@@ -333,11 +386,6 @@ impl Actor {
     fn set_task(&mut self, task: Task, restored: bool) -> bool {
         self.task = task;
         self.travel = None;
-        self.characters
-            .0
-            .notices
-            .borrow_mut()
-            .remove(&self.id.raw());
         if !matches!(task, Task::None) {
             self.set_fight_mode(false);
         }
@@ -603,8 +651,41 @@ impl Actor {
     }
 }
 
-impl Entity for Actor {
+struct ActorEntity(Rc<RefCell<Actor>>);
+
+impl Entity for ActorEntity {
     fn init(&mut self, context: &mut EntityInit<'_>) -> Result<bool> {
+        self.0
+            .try_borrow_mut()?
+            .init(context, Rc::downgrade(&self.0))
+    }
+
+    fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
+        self.0.try_borrow_mut()?.destroy(context)
+    }
+
+    fn attribute_changed(&mut self, store: &AttributeStore, changed: AttributeId) -> Result<u32> {
+        self.0.try_borrow_mut()?.attribute_changed(store, changed)
+    }
+
+    fn process_stage_checked(&mut self, stage: Stage, _delta: u32) -> Result<()> {
+        if stage == Stage::Realize {
+            self.0.try_borrow()?.realize()?;
+        }
+        Ok(())
+    }
+
+    fn process_message_with_context(
+        &mut self,
+        message: &mut Message,
+        context: &mut EntityMessage<'_>,
+    ) -> Result<u64> {
+        self.0.try_borrow_mut()?.message(message, context)
+    }
+}
+
+impl Actor {
+    fn init(&mut self, context: &mut EntityInit<'_>, handle: Weak<RefCell<Self>>) -> Result<bool> {
         let Some(location) = context.manager.first_id("Location") else {
             return Ok(false);
         };
@@ -616,7 +697,7 @@ impl Entity for Actor {
         self.location = location;
         self.root = context.attributes;
         context.manager.add_to_layer(REALIZE, self.id, 65550)?;
-        room.add(self.id);
+        room.add(self.id, handle);
         Ok(true)
     }
 
@@ -635,11 +716,6 @@ impl Entity for Actor {
         {
             room.remove(self.id);
         }
-        self.characters
-            .0
-            .notices
-            .borrow_mut()
-            .remove(&self.id.raw());
         Ok(())
     }
 
@@ -662,87 +738,109 @@ impl Entity for Actor {
         Ok(0)
     }
 
-    fn process_stage_checked(&mut self, stage: Stage, delta: u32) -> Result<()> {
-        let pose = self.render_pose();
-        let (Some(model), Some(models)) = (&mut self.model, &self.models) else {
-            return Ok(());
-        };
-        match stage {
-            Stage::Execute
-                if !self
-                    .navigation
-                    .as_ref()
-                    .is_some_and(|nav| nav.paused(self.location)) =>
-            {
-                let elapsed = delta as f32 * 0.001;
-                let controls = self.characters.0.input.get();
-                if self.published {
-                    if !self.in_dialog
-                        && model.selected.is_none()
-                        && controls.locked != Some(self.id)
-                        && let Some(patch) = self
-                            .navigation
-                            .as_ref()
-                            .and_then(|nav| nav.patch(self.location))
-                    {
-                        let mut input = if self.player && matches!(self.task, Task::None) {
-                            controls
-                        } else {
-                            Input::default()
-                        };
-                        if let Some(travel) = self.travel {
-                            match self.motor.guide(&patch, self.pose, travel) {
-                                Guidance::Input(directions) => input = directions,
-                                outcome => {
-                                    let arrived = matches!(outcome, Guidance::Arrived);
-                                    let task = self.task.name();
-                                    self.travel = None;
-                                    if arrived {
-                                        self.task = Task::None;
-                                    }
-                                    self.characters
-                                        .0
-                                        .notices
-                                        .borrow_mut()
-                                        .insert(self.id.raw(), TravelNotice { task, arrived });
-                                }
-                            }
-                        }
-                        if delta != 0 {
-                            self.motor.step(
-                                model,
-                                &mut self.pose,
-                                &patch,
-                                input,
-                                self.fighting,
-                                elapsed,
-                            );
-                        }
-                    } else {
-                        self.motor.stop(model);
-                    }
-                    models.set_matrix(model.id, pose_matrix(self.motor.render_pose(self.pose)))?;
-                    self.active_seconds += f64::from(delta) * 0.001;
-                }
-                model.seconds += elapsed;
-                models.set_character_frame(model.id, model.frame())?;
-                self.publish_view();
-            }
-            Stage::Realize
-                if self.published && !self.fight_unarmed && models.visible_to_camera(model.id) =>
-            {
-                self.equipment.realize(models, model, pose)?;
-            }
-            _ => {}
+    fn realize(&self) -> Result<()> {
+        if self.published
+            && !self.fight_unarmed
+            && let (Some(model), Some(models)) = (&self.model, &self.models)
+            && models.visible_to_camera(model.id)
+        {
+            self.equipment.realize(models, model, self.render_pose())?;
         }
         Ok(())
     }
 
-    fn process_message_with_context(
+    fn prepare_move(
         &mut self,
-        message: &mut Message,
-        context: &mut EntityMessage<'_>,
-    ) -> Result<u64> {
+        patch: Option<&Rc<LocationPatch>>,
+        controls: Input,
+        elapsed: f32,
+    ) -> (Option<Motion>, Option<CharacterNotice>) {
+        let Some(model) = self.model.as_mut().filter(|_| self.published) else {
+            return (None, None);
+        };
+        let Some(patch) = patch else {
+            self.motor.stop(model);
+            return (None, None);
+        };
+        if elapsed == 0.0 {
+            return (None, None);
+        }
+        if self.in_dialog || model.selected.is_some() || controls.locked == Some(self.id) {
+            self.motor.stop(model);
+            return (
+                self.motor
+                    .propose(&mut self.pose, patch, Input::default(), self.fighting, 0.0),
+                None,
+            );
+        }
+        let mut input = if self.player && matches!(self.task, Task::None) {
+            controls
+        } else {
+            Input::default()
+        };
+        let mut notice = None;
+        if let Some(travel) = self.travel {
+            match self.motor.guide(patch, self.pose, travel) {
+                Guidance::Input(directions) => input = directions,
+                outcome => {
+                    self.travel = None;
+                    let task = self.task.name();
+                    let event = if matches!(outcome, Guidance::Arrived) {
+                        self.task = Task::None;
+                        "Location_CharacterEndTask"
+                    } else {
+                        "Location_CharacterTaskFailure"
+                    };
+                    notice = Some(CharacterNotice { task, event });
+                }
+            }
+        }
+        (
+            self.motor
+                .propose(&mut self.pose, patch, input, self.fighting, elapsed),
+            notice,
+        )
+    }
+
+    fn finish_move(
+        &mut self,
+        patch: Option<&LocationPatch>,
+        motion: Option<Motion>,
+        delta: u32,
+    ) -> Result<Option<CharacterNotice>> {
+        let (Some(model), Some(models)) = (&mut self.model, &self.models) else {
+            return Ok(None);
+        };
+        let mut touching = false;
+        if let (Some(patch), Some(motion)) = (patch, motion) {
+            touching = motion.body.touching;
+            self.motor.finish(model, &mut self.pose, patch, motion);
+        }
+        let elapsed = delta as f32 * 0.001;
+        let mut notice = None;
+        if self.published {
+            if touching {
+                self.contact_time += elapsed;
+                if self.contact_time > 1.0 {
+                    self.contact_time = 0.8;
+                    notice = Some(CharacterNotice {
+                        task: self.task.name(),
+                        event: "Location_CharacterColThreshold",
+                    });
+                }
+            } else {
+                self.contact_time = (self.contact_time - elapsed * 0.1).max(0.0);
+            }
+            models.set_matrix(model.id, pose_matrix(self.motor.render_pose(self.pose)))?;
+            self.active_seconds += f64::from(delta) * 0.001;
+        }
+        model.seconds += elapsed;
+        models.set_character_frame(model.id, model.frame())?;
+        self.publish_view();
+        Ok(notice)
+    }
+
+    fn message(&mut self, message: &mut Message, context: &mut EntityMessage<'_>) -> Result<u64> {
         if message.format().starts_with('s') {
             return Ok(u64::from(crate::sound::play_character_sound(
                 context,

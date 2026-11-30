@@ -688,6 +688,131 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
 }
 
 #[test]
+fn native_character_contact_pushes_characters_without_leaving_the_walk_patch() -> Result<()> {
+    let files = quay_fixture()?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, visitor;
+        #event_handler("edge", "Edge");
+        #event_handler("separate_heights", "SeparateHeights");
+        #event_handler("fight_contact", "FightContact");
+        #event_handler("Location_CharacterColThreshold", "Contact");
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            CreateEntity(&player, "Player");
+            CreateEntity(&visitor, "NPCharacter");
+            player.id = "player";
+            visitor.id = "visitor";
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(visitor, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lffff", 30211, 3.0, 0.0, 6.0, 0.0);
+            SendMessage(visitor, "lffff", 30211, 3.0, 0.0, 6.8, 0.0);
+            MapControl(CreateControl("ChrForward"),87);
+            MapControl(CreateControl("ChrRun"),16);
+        }
+        void Edge() {
+            SendMessage(player, "lffff", 30211, 3.0, 0.0, 9.3, 0.0);
+            SendMessage(visitor, "lffff", 30211, 3.0, 0.0, 9.999, 0.0);
+        }
+        void SeparateHeights() {
+            SendMessage(player, "lffff", 30211, 3.0, 0.0, 6.0, 0.0);
+            SendMessage(visitor, "lffff", 30211, 3.0, 3.0, 6.18, 0.0);
+        }
+        void FightContact() {
+            SendMessage(player, "lsl", 30373, "SetFightWOWeapon", true);
+            SendMessage(visitor, "lsl", 30373, "SetFightWOWeapon", true);
+            SendMessage(player, "lsl", 30373, "SetFightMode", true);
+            SendMessage(visitor, "lsl", 30373, "SetFightMode", true);
+            SendMessage(player, "lsl", 30373, "InDialog", true);
+            SendMessage(visitor, "lsl", 30373, "InDialog", true);
+            SendMessage(player, "lffff", 30211, 3.0, 0.0, 6.0, 0.0);
+            SendMessage(visitor, "lffff", 30211, 3.0, 0.0, 6.8, 0.0);
+        }
+        void Contact() {
+            string task = GetEventData();
+            aref actor = GetEventData();
+            Trace(actor.id + ":" + task);
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |line| {
+        log.borrow_mut().push(line.to_owned());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let hero = engine.host.entities.first_id("Player").unwrap();
+    let npc = engine.host.entities.first_id("NPCharacter").unwrap();
+    let characters = engine.host.characters.clone().unwrap();
+    let position = |id| characters.pose(id).unwrap().position;
+    for code in [16, 87] {
+        engine.control_input(crate::ControlInput::Button {
+            code,
+            pressed: true,
+        });
+    }
+    engine.frame(0)?;
+    engine.frame(100)?;
+    engine.frame(100)?;
+    assert!(
+        (position(hero)[2] - 6.108).abs() < 1e-5,
+        "{:?}",
+        position(hero)
+    );
+    assert!(
+        (position(npc)[2] - 6.808).abs() < 1e-5,
+        "{:?}",
+        position(npc)
+    );
+
+    engine.emit_event("separate_heights", &mut Message::new("", vec![])?)?;
+    engine.frame(100)?;
+    assert!(
+        (position(hero)[2] - 6.18).abs() < 1e-5,
+        "{:?}",
+        position(hero)
+    );
+    assert!(
+        (position(npc)[2] - 6.18).abs() < 1e-5,
+        "{:?}",
+        position(npc)
+    );
+    assert!(position(npc)[1] > 1.8);
+
+    engine.emit_event("edge", &mut Message::new("", vec![])?)?;
+    for _ in 0..80 {
+        engine.frame(16)?;
+    }
+    assert!(position(npc)[2] < 10.0 && position(npc)[2] > 9.99);
+    assert!(position(hero)[2] > 9.25 && position(hero)[2] < 9.5);
+    assert!(trace.borrow().iter().any(|line| line == "player:None"));
+    assert!(trace.borrow().iter().any(|line| line == "visitor:Stay"));
+    for id in [hero, npc] {
+        let actor = characters.view(id).unwrap();
+        let draw = models
+            .draws()?
+            .into_iter()
+            .find(|draw| draw.entity == actor.model)
+            .unwrap();
+        assert_eq!(&draw.matrix[12..15], &position(id));
+        assert_eq!(position(id)[1], 0.0001);
+    }
+    engine.emit_event("fight_contact", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert!((position(npc)[2] - position(hero)[2] - 1.5).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
 fn native_npc_returns_from_a_route_and_reports_an_unreachable_point_to_script() -> Result<()> {
     let files = quay_fixture()?;
     std::fs::write(
