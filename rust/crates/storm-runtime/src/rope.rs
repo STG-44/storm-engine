@@ -293,6 +293,7 @@ impl Entity for Actor {
                         models.queue_draw(crate::model::Draw {
                             asset: group.asset.clone(),
                             rig: Some(Arc::new(group.frame()?)),
+                            uv_offset: [0.0; 4],
                             instances: None,
                             character_frame: None,
                             part: DrawPart::Ropes,

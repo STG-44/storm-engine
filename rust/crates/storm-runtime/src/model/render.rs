@@ -128,6 +128,10 @@ impl ModelScenes {
             );
             native_model_matrix(draw.matrix)?;
             ensure!(
+                draw.uv_offset.iter().all(|value| value.is_finite()),
+                "nonfinite UV offsets"
+            );
+            ensure!(
                 draw.character_frame
                     .is_none_or(|frame| frame.is_finite() && frame >= 0.0),
                 "invalid native character frame"
@@ -163,6 +167,8 @@ impl ModelScenes {
                     ModelScene::menu(gpu, self.format, &draw.asset)?
                 } else if draw.part == DrawPart::LocationWindows {
                     ModelScene::location_windows(gpu, self.format, &draw.asset)?
+                } else if draw.part == DrawPart::LocationWaterfall {
+                    ModelScene::location_waterfall(gpu, self.format, &draw.asset)?
                 } else {
                     ModelScene::new(gpu, self.format, &draw.asset)?
                 };
@@ -191,6 +197,7 @@ impl ModelScenes {
                 scene.set_native_instances(gpu, matrices)?;
             }
             scene.set_ambient_light(draw.ambient_light);
+            scene.set_uv_offset(draw.uv_offset);
             if let Some(frame) = draw.character_frame {
                 scene.set_character_frame(frame);
             }
@@ -211,6 +218,7 @@ impl ModelScenes {
                 DrawPart::Body
                 | DrawPart::Character
                 | DrawPart::LocationWindows
+                | DrawPart::LocationWaterfall
                 | DrawPart::Grass(_) => live.contains(&owner.id),
                 DrawPart::MenuItem(..) => owner.asset.strong_count() > 0,
                 _ => false,

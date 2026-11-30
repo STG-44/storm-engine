@@ -589,9 +589,12 @@ per-vertex COL colors. The two stages multiply the encoded texture and
 diffuse channels in the original order. The configured game gives its
 reload and guide-setup handlers the loading instruction budget. The
 unchanged replay reaches `FortFrance_town`, processes the
-`Martinique_grass.grs` patch, and then reaches the fountain's texture
-animation message. The city's geometry, collision locators, and
-baked lighting are available at this point.
+`Martinique_grass.grs` patch, and loads the fountain surfaces and
+mill wheel. Location models accept the authored initial and continuous
+rotation, and their two texture stages scroll independently. The fountain
+uses the first stage for color and multiplies both stages' alpha.
+The replay enters town character initialization and reaches the
+citizen generator's free-position query.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the
@@ -601,6 +604,9 @@ character positions bend the instanced blades. Footstep audio
 and matching the original grass fog still remain.
 
 `My_Campus` includes the gun deck in its original `camp_deck.gm` mesh.
+The opening quest places Charles and Gérard at `rld/loc2` and
+`rld/aloc2`. The original dialogue script computes its fixed shot
+from those two positions and can frame the guns beside the doorway.
 Its separate `camp_deck_w.gm` window model uses `LocationWindows`, which
 blends the authored texture alpha with depth testing and no depth writes.
 The location's boarding setup skips loading the outside sea and weather

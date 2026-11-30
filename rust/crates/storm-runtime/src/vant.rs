@@ -224,6 +224,7 @@ impl Entity for Actor {
                     });
                     models.queue_draw(crate::model::Draw {
                         asset: group.asset.clone(),
+                        uv_offset: [0.0; 4],
                         instances: None,
                         character_frame: None,
                         part: DrawPart::Shrouds(self.kind),

@@ -1,10 +1,13 @@
 //! Location-owned MODELR instances, GM locators and character navigation data.
-use crate::{GameDirectory, NativeHost, model::Models};
-use anyhow::{Context, Result, bail};
+use crate::{
+    GameDirectory, NativeHost,
+    model::{DrawPart, Models},
+};
+use anyhow::{Context, Result, bail, ensure};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityMessage,
-    LayerType, Message, ScriptScalar, Value,
+    LayerType, Message, ScriptScalar, Stage, Value,
 };
 use storm_formats::{
     geometry::{Geometry, Label},
@@ -42,6 +45,9 @@ use storm_render::model::LocationLighting;
 const ADD_MODEL: i32 = 30100;
 const GET_MODEL: i32 = 30101;
 const SET_MODEL_LOCATOR: i32 = 30110;
+const SET_MODEL_SPIN: i32 = 30111;
+const SET_MODEL_UV: i32 = 30112;
+const SET_MODEL_ANGLE: i32 = 30115;
 const CHARACTER_PATCH: i32 = 30120;
 const GRASS_PATCH: i32 = 30123;
 const GROUP_RADIUS: i32 = 30125;
@@ -68,6 +74,7 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
             game: game.clone(),
             models: models.clone(),
             children: Vec::new(),
+            motions: BTreeMap::new(),
             grass: None,
             last: None,
             groups: Vec::new(),
@@ -98,12 +105,38 @@ struct Location {
     game: GameDirectory,
     models: Option<Models>,
     children: Vec<EntityId>,
+    motions: BTreeMap<u64, Motion>,
     grass: Option<EntityId>,
     last: Option<EntityId>,
     groups: Vec<Group>,
     model_path: String,
     texture_path: String,
     lighting: LocationLighting,
+}
+
+#[derive(Default)]
+struct Motion {
+    spin: Option<[f32; 3]>,
+    slide: Option<Slide>,
+}
+
+struct Slide {
+    rates: [f32; 4],
+    offset: [f32; 4],
+}
+
+impl Slide {
+    fn advance(&mut self, seconds: f32) -> [f32; 4] {
+        for (offset, rate) in self.offset.iter_mut().zip(self.rates) {
+            *offset += seconds * rate;
+            if *offset > 1.0 {
+                *offset -= 1.0;
+            } else if *offset < -1.0 {
+                *offset += 1.0;
+            }
+        }
+        self.offset
+    }
 }
 
 struct Group {
@@ -147,10 +180,17 @@ impl Location {
                 .any(|object| object.flags & 1 != 0 && object.triangle_count != 0)
                 || geometry.child_labels().next().is_some()
             {
-                models.load_location_into(id, &path, &self.texture_path, &self.lighting)?;
-                if technique.eq_ignore_ascii_case("LocationWindows") {
-                    models.set_location_windows(id)?;
-                }
+                let part = if technique.eq_ignore_ascii_case("LocationWindows") {
+                    DrawPart::LocationWindows
+                } else if technique.eq_ignore_ascii_case("LocationWaterFall") {
+                    DrawPart::LocationWaterfall
+                } else {
+                    DrawPart::Body
+                };
+                let mut lighting = self.lighting.clone();
+                lighting.authored_diffuse = part == DrawPart::LocationWaterfall;
+                models.load_location_into(id, &path, &self.texture_path, &lighting)?;
+                models.set_location_part(id, part)?;
             }
             context.manager.add_to_layer(1, id, level)?;
             for (layer, priority) in [(26, 10), (18, 10), (27, 100), (28, 100)] {
@@ -298,6 +338,26 @@ impl Entity for Location {
         Ok(())
     }
 
+    fn process_stage_checked(&mut self, stage: Stage, delta: u32) -> Result<()> {
+        if stage != Stage::Execute || self.motions.is_empty() || delta == 0 {
+            return Ok(());
+        }
+        let Some(models) = &self.models else {
+            return Ok(());
+        };
+        // The native location clamps model-effect deltas independently of pause.
+        let seconds = delta.min(500) as f32 * 0.001;
+        for (&id, motion) in &mut self.motions {
+            let id = EntityId::from_raw(id);
+            let angles = motion.spin.map(|spin| spin.map(|rate| rate * seconds));
+            let uv = motion.slide.as_mut().map(|slide| slide.advance(seconds));
+            if let Some(matrix) = models.apply_location_motion(id, angles, uv)? {
+                self.collisions.place(self.id, id, matrix)?;
+            }
+        }
+        Ok(())
+    }
+
     fn process_message_with_context(
         &mut self,
         message: &mut Message,
@@ -367,6 +427,35 @@ impl Entity for Location {
                 };
                 self.assets()?.set_matrix(id, matrix)?;
                 self.collisions.place(self.id, id, matrix)?;
+                true
+            }
+            code @ (SET_MODEL_SPIN | SET_MODEL_ANGLE | SET_MODEL_UV) => {
+                let Some(id) = self.last.filter(|&id| context.manager.is_valid(id)) else {
+                    return Ok(0);
+                };
+                match code {
+                    SET_MODEL_SPIN => {
+                        self.motions.entry(id.raw()).or_default().spin =
+                            Some(effect_fields(message)?);
+                    }
+                    SET_MODEL_UV => {
+                        self.motions.entry(id.raw()).or_default().slide = Some(Slide {
+                            rates: effect_fields(message)?,
+                            offset: [0.0; 4],
+                        });
+                        self.assets()?
+                            .apply_location_motion(id, None, Some([0.0; 4]))?;
+                    }
+                    _ => {
+                        let angles = effect_fields(message)?;
+                        if let Some(matrix) =
+                            self.assets()?
+                                .apply_location_motion(id, Some(angles), None)?
+                        {
+                            self.collisions.place(self.id, id, matrix)?;
+                        }
+                    }
+                }
                 true
             }
             GRASS_PATCH => {
@@ -477,6 +566,18 @@ impl Entity for Location {
         };
         Ok(u64::from(success))
     }
+}
+
+fn effect_fields<const N: usize>(message: &mut Message) -> Result<[f32; N]> {
+    let mut values = [0.0; N];
+    for value in &mut values {
+        *value = message.float()?;
+    }
+    ensure!(
+        values.iter().all(|value| value.is_finite()),
+        "nonfinite location model effect"
+    );
+    Ok(values)
 }
 
 fn prefix(value: &str) -> String {

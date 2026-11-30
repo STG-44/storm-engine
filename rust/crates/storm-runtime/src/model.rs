@@ -29,6 +29,7 @@ pub enum DrawPart {
     Body,
     Character,
     LocationWindows,
+    LocationWaterfall,
     Grass(u8),
     MenuItem(u8, bool),
     Sails,
@@ -44,6 +45,8 @@ pub struct Draw {
     pub asset: Rc<ModelAsset>,
     /// Original CMatrix bytes; renderer coordinate conversion is separate.
     pub matrix: [f32; 16],
+    /// Translation for the two original texture stages, U0/V0/U1/V1.
+    pub uv_offset: [f32; 4],
     /// Per-instance world transforms in the same native coordinate space.
     pub instances: Option<Rc<[ModelInstance]>>,
     /// Absolute frame in the original character's AN data.
@@ -54,7 +57,8 @@ pub struct Draw {
 }
 struct State {
     geometry: Option<Rc<ModelAsset>>,
-    location_windows: bool,
+    location_part: DrawPart,
+    uv_offset: [f32; 4],
     source: Option<PathBuf>,
     matrix: [f32; 16],
     character_frame: Option<f32>,
@@ -64,7 +68,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             geometry: None,
-            location_windows: false,
+            location_part: DrawPart::Body,
+            uv_offset: [0.0; 4],
             source: None,
             matrix: IDENTITY,
             character_frame: None,
@@ -162,16 +167,15 @@ impl Models {
             revision: state.revision,
             asset: asset.clone(),
             matrix: state.matrix,
+            uv_offset: state.uv_offset,
             instances: None,
             character_frame: state.character_frame,
             ambient_light: self.0.ambient_light.get(),
             rig: None,
             part: if state.character_frame.is_some() {
                 DrawPart::Character
-            } else if state.location_windows {
-                DrawPart::LocationWindows
             } else {
-                DrawPart::Body
+                state.location_part
             },
         }))
     }
@@ -241,7 +245,7 @@ impl Models {
         self.set_asset(id, asset, Some(path))
     }
 
-    pub(crate) fn set_location_windows(&self, id: EntityId) -> Result<()> {
+    pub(crate) fn set_location_part(&self, id: EntityId, part: DrawPart) -> Result<()> {
         let models = self
             .0
             .models
@@ -249,12 +253,42 @@ impl Models {
             .context("reentrant model registry")?;
         let state = models
             .get(&id.raw())
-            .context("missing window model owner")?;
+            .context("missing location model owner")?;
         state
             .try_borrow_mut()
             .context("reentrant model state")?
-            .location_windows = true;
+            .location_part = part;
         Ok(())
+    }
+
+    pub(crate) fn apply_location_motion(
+        &self,
+        id: EntityId,
+        rotation: Option<[f32; 3]>,
+        uv_offset: Option<[f32; 4]>,
+    ) -> Result<Option<[f32; 16]>> {
+        use glam::Mat4;
+        let models = self
+            .0
+            .models
+            .try_borrow()
+            .context("reentrant model registry")?;
+        let Some(state) = models.get(&id.raw()) else {
+            return Ok(None);
+        };
+        let mut state = state.try_borrow_mut().context("reentrant model state")?;
+        if let Some(offset) = uv_offset {
+            state.uv_offset = offset;
+        }
+        if let Some([x, y, z]) = rotation {
+            // CMatrix composes rz * rx * ry in its row-vector layout.
+            let local =
+                Mat4::from_rotation_y(y) * Mat4::from_rotation_x(x) * Mat4::from_rotation_z(z);
+            state.matrix = (Mat4::from_cols_array(&state.matrix) * local).to_cols_array();
+            Ok(Some(state.matrix))
+        } else {
+            Ok(None)
+        }
     }
 
     pub(crate) fn load_character(

@@ -513,13 +513,15 @@ struct ObjectUniform {
     matrix: [[f32; 4]; 4],
     damage: [u32; 3],
     ambient: u32,
+    uv_offset: [f32; 4],
 }
 impl ObjectUniform {
-    fn new(matrix: Mat4, mask: u16, triangle: bool, ambient: u32) -> Self {
+    fn new(matrix: Mat4, mask: u16, triangle: bool, ambient: u32, uv_offset: [f32; 4]) -> Self {
         Self {
             matrix: matrix.to_cols_array_2d(),
             damage: [u32::from(mask), u32::from(triangle), 0],
             ambient,
+            uv_offset,
         }
     }
     fn native_normals(mut self, enabled: bool) -> Self {
@@ -584,7 +586,14 @@ enum Material {
     Opaque,
     Menu,
     LocationWindows,
+    LocationWaterfall,
     Grass,
+}
+
+impl Material {
+    fn transparent_location(self) -> bool {
+        matches!(self, Self::LocationWindows | Self::LocationWaterfall)
+    }
 }
 
 pub struct ModelScene {
@@ -605,6 +614,7 @@ pub struct ModelScene {
     model_root: Option<Mat4>,
     character_frame: f32,
     ambient: u32,
+    uv_offset: [f32; 4],
     waves: storm_sim::Waves,
     rig: storm_sim::RigState,
     native_sail_geometry: bool,
@@ -792,6 +802,14 @@ impl ModelScene {
         asset: &ModelAsset,
     ) -> Result<Self> {
         Self::with_material(gpu, format, asset, Material::LocationWindows, 0)
+    }
+
+    pub fn location_waterfall(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        asset: &ModelAsset,
+    ) -> Result<Self> {
+        Self::with_material(gpu, format, asset, Material::LocationWaterfall, 0)
     }
 
     pub fn instanced(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
@@ -1148,7 +1166,7 @@ impl ModelScene {
                 ..Default::default()
             },
             depth_stencil: depth.clone().map(|mut state| {
-                if material == Material::LocationWindows {
+                if material.transparent_location() {
                     state.depth_write_enabled = Some(false);
                 }
                 state
@@ -1160,6 +1178,7 @@ impl ModelScene {
                     Material::Opaque => "fragment_main",
                     Material::Menu => "menu_fragment",
                     Material::LocationWindows => "location_windows_fragment",
+                    Material::LocationWaterfall => "location_waterfall_fragment",
                     Material::Grass => "grass_fragment",
                 }),
                 compilation_options: Default::default(),
@@ -1325,6 +1344,7 @@ impl ModelScene {
             model_root: None,
             character_frame: 0.0,
             ambient: 0,
+            uv_offset: [0.0; 4],
             wave_buffer,
             sea_map_buffer,
             sea_uniform_buffer,
@@ -1376,6 +1396,9 @@ impl ModelScene {
     }
     pub fn set_ambient_light(&mut self, rgb: Option<[u8; 3]>) {
         self.ambient = rgb.map_or(0, |[r, g, b]| u32::from_be_bytes([255, r, g, b]));
+    }
+    pub fn set_uv_offset(&mut self, offset: [f32; 4]) {
+        self.uv_offset = offset;
     }
     pub fn set_character_frame(&mut self, frame: f32) {
         self.character_frame = frame;
@@ -1819,14 +1842,14 @@ impl ModelScene {
         for particles in [false, true] {
             for scene in scenes
                 .iter()
-                .filter(|scene| scene.material != Material::LocationWindows)
+                .filter(|scene| !scene.material.transparent_location())
             {
                 scene.encode_meshes(&mut pass, seconds, particles);
             }
             if !particles {
                 for scene in scenes
                     .iter()
-                    .filter(|scene| scene.material == Material::LocationWindows)
+                    .filter(|scene| scene.material.transparent_location())
                 {
                     scene.encode_meshes(&mut pass, seconds, false);
                 }
@@ -2174,7 +2197,7 @@ impl ModelScene {
             bytemuck::bytes_of(&sea_uniform),
         );
         self.pose_bytes[..OBJECT_BYTES].copy_from_slice(bytemuck::bytes_of(
-            &ObjectUniform::new(base, 0, false, self.ambient)
+            &ObjectUniform::new(base, 0, false, self.ambient, self.uv_offset)
                 .native_normals(self.model_root.is_some()),
         ));
         for (i, mesh) in self.meshes.iter().enumerate() {
@@ -2190,6 +2213,7 @@ impl ModelScene {
                     self.ship_state.sail_holes.get(&i).copied().unwrap_or(0),
                     mesh.sail.as_ref().is_some_and(|(p, _)| p.is_triangle()),
                     self.ambient,
+                    self.uv_offset,
                 ).native_normals(self.model_root.is_some()).baked_lighting(mesh.lighting),
             ));
         }

@@ -1742,6 +1742,107 @@ fn native_location_blends_second_uv_shadow_with_col_on_the_gpu() -> Result<()> {
 }
 
 #[test]
+fn location_animate_models_preserve_local_rotation_and_reset_both_uv_stages() -> Result<()> {
+    let files = fixture()?;
+    let mut empty = [0; 72];
+    empty[..4].copy_from_slice(b"50.1");
+    let locators = with_labels(&empty, &[("mill", "fan", [1.0, 2.0, 3.0])]);
+    std::fs::write(files.0.join("RESOURCE/MODELS/locators.gm"), locators)?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc;
+        #event_handler("reset", "Reset");
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"lssl",30100,"locators","",10);
+            SendMessage(loc,"lssl",30100,"root_yard","",11);
+            SendMessage(loc,"lss",30110,"mill","fan");
+            SendMessage(loc,"lfff",30115,0.0,0.0,0.2);
+            SendMessage(loc,"lfff",30111,0.0,0.0,0.4);
+            SendMessage(loc,"lssl",30100,"root_yard","LocationWaterFall",12);
+            SendMessage(loc,"lffff",30112,1.5,-0.5,0.5,-1.5);
+            SendMessage(loc,"ll",30151,1);
+        }
+        void Reset() { SendMessage(loc,"lffff",30112,0.0,0.0,0.0,0.0); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let first = models.take_draws()?;
+    let [fan, fountain] = &first[..] else {
+        anyhow::bail!("missing location models")
+    };
+    assert_eq!(fountain.part, DrawPart::LocationWaterfall);
+    assert_eq!(fountain.uv_offset, [0.0; 4]);
+    assert_eq!(&fan.matrix[12..15], &[1.0, 2.0, 3.0]);
+    assert!((fan.matrix[1] - 0.2_f32.sin()).abs() < 1e-6);
+
+    engine.frame(750)?;
+    let second = models.take_draws()?;
+    assert_eq!(second[1].uv_offset, [0.75, -0.25, 0.25, -0.75]);
+    assert_eq!(&second[0].matrix[12..15], &[1.0, 2.0, 3.0]);
+    assert!((second[0].matrix[1] - 0.4_f32.sin()).abs() < 1e-6);
+    engine.frame(500)?;
+    assert_eq!(models.take_draws()?[1].uv_offset, [0.5, -0.5, 0.5, -0.5]);
+    engine.emit_event("reset", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert_eq!(models.take_draws()?[1].uv_offset, [0.0; 4]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native GPU or software Vulkan"]
+fn location_waterfall_scrolls_detail_opacity_without_modulating_base_rgb() -> Result<()> {
+    let files = layered_location_fixture()?;
+    let path = files
+        .0
+        .join("RESOURCE/Textures/LIGHTING/Day4/Locations/Port/SHADOW.tga.tx");
+    let mut shadow = std::fs::read(&path)?;
+    shadow[28..32].copy_from_slice(&[0, 0, 0, 32]);
+    std::fs::write(path, shadow)?;
+    let source = files.0.join("main.c");
+    let script = std::fs::read_to_string(&source)?
+        .replace("\"town\",\"\",20", "\"town\",\"LocationWaterFall\",20");
+    std::fs::write(source, script)?;
+    let (mut draws, live) = load_layered_location(&files)?;
+    assert_eq!(draws[0].part, DrawPart::LocationWaterfall);
+    let instance = storm_render::create_instance(wgpu::Backends::PRIMARY)?;
+    let gpu = pollster::block_on(storm_render::Gpu::request(&instance, None))?;
+    let mut scenes = ModelScenes::default();
+    scenes.prepare(&gpu, &draws, &live)?;
+    let faint = scenes.offscreen(&gpu, 320, 240, 0.0)?;
+    draws[0].uv_offset = [0.0, 0.0, 0.5, 0.0];
+    scenes.prepare(&gpu, &draws, &live)?;
+    let bright = scenes.offscreen(&gpu, 320, 240, 0.0)?;
+    let reds = faint
+        .rgba
+        .chunks_exact(4)
+        .zip(bright.rgba.chunks_exact(4))
+        .filter(|(faint, bright)| {
+            faint[0] > 50
+                && faint[0] < 185
+                && bright[0] >= 250
+                && faint[1] == 0
+                && bright[1] == 0
+                && faint[2] == 0
+                && bright[2] == 0
+        })
+        .count();
+    assert!(
+        reds > 100,
+        "expected opaque red after shifting the detail alpha, counted {reds}"
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a native GPU or software Vulkan"]
 fn authored_location_windows_blend_low_alpha_over_opaque_models() -> Result<()> {
     let files = fixture()?;

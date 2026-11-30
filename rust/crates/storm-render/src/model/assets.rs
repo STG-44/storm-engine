@@ -32,6 +32,7 @@ pub struct LayeredLighting {
 pub struct LocationLighting {
     pub vertex_colors: String,
     pub shadow_map: String,
+    pub authored_diffuse: bool,
 }
 
 pub struct Mesh {
@@ -1066,6 +1067,7 @@ impl Builder {
             .and_then(|files| files.native.as_ref())
             .and_then(|native| native.lighting.as_ref());
         let location_material = location_lighting.is_some();
+        let authored_diffuse = location_lighting.is_some_and(|settings| settings.authored_diffuse);
         let colors = location_lighting
             .map(|lighting| baked_colors(path, &model, &lighting.vertex_colors))
             .transpose()?
@@ -1092,7 +1094,8 @@ impl Builder {
             } else {
                 None
             };
-            let lighting = (colors.is_some()
+            let lighting = (authored_diffuse
+                || colors.is_some()
                 || detail.is_some()
                 || base.is_some_and(|i| location_material && is_shadow(&model.textures[i])))
             .then_some(LayeredLighting { detail });

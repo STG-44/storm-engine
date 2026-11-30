@@ -5,7 +5,7 @@ struct Camera {
     light: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Object { matrix:mat4x4<f32>, damage:vec3<u32>, ambient:u32, }
+struct Object { matrix:mat4x4<f32>, damage:vec3<u32>, ambient:u32, uv_offset:vec4<f32>, }
 @group(0) @binding(1) var<uniform> object: Object;
 @group(1) @binding(0) var surface: texture_2d<f32>;
 @group(1) @binding(1) var surface_sampler: sampler;
@@ -75,8 +75,8 @@ fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, uv1:vec2<f32
         output.normal=(cross(y,z)*normal.x+cross(z,x)*normal.y+cross(x,y)*normal.z)
             *sign(dot(x,cross(y,z)));
     }
-    output.uv = uv;
-    output.uv1 = uv1;
+    output.uv = uv + object.uv_offset.xy;
+    output.uv1 = uv1 + object.uv_offset.zw;
     output.color = color;
     output.world_position = world_position.xyz;
     return output;
@@ -152,6 +152,15 @@ fn model_color(input: Output, base: vec3<f32>) -> vec3<f32> {
 @fragment fn location_windows_fragment(input: Output) -> @location(0) vec4<f32> {
     let texel = textureSample(surface, surface_sampler, input.uv);
     return vec4(model_color(input, texel.rgb), texel.a);
+}
+
+@fragment fn location_waterfall_fragment(input: Output) -> @location(0) vec4<f32> {
+    let base = textureSample(surface, surface_sampler, input.uv);
+    var opacity = base.a;
+    if (object.damage.z & 4u) != 0u {
+        opacity *= textureSample(auxiliary_texture, mask_wrap, input.uv1).a;
+    }
+    return vec4(decode_srgb(saturate(2.0 * base.rgb * input.color.rgb)), opacity);
 }
 
 @fragment fn grass_fragment(input: Output) -> @location(0) vec4<f32> {
