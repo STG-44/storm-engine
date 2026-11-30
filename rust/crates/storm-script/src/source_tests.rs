@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn long_utf8_dialogue_survives_compilation_and_string_concatenation() -> Result<()> {
+    let speech = "Первая строка беседы в городе. ".repeat(94);
+    assert!(speech.len() > 4096 && speech.len() < MAX_STRING);
+    let program = Program::compile(&format!(
+        r#"string main() {{ object dialogue; dialogue.text = "{speech}" + "Конец."; return dialogue.text; }}"#
+    ))?;
+    assert_eq!(
+        program.call("main", &[], &mut (), Limits::default())?,
+        Value::String(format!("{speech}Конец."))
+    );
+    let too_long = "я".repeat(MAX_STRING / 2 + 1);
+    assert!(Program::compile(&format!(r#"string main() {{ return "{too_long}"; }}"#)).is_err());
+    Ok(())
+}
+
+#[test]
 fn top_level_call_statements_are_checked_but_main_starts_at_its_own_body() -> Result<()> {
     let program = Program::compile(
         "native void SideEffect(int value); SideEffect(GetEngineVersion()); int main(){return GetEngineVersion();}",

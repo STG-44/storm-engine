@@ -75,7 +75,7 @@ The implementation follows `src/libs/core/src/token.cpp`, `expression.cpp`,
 
 Source is limited to 256 KiB per file, 1 MiB and 16,384 significant tokens across
 at most 64 files, 1,024 typed constants, 128 functions,
-128 locals/parameters per function, 64 levels of compiler nesting and 4 KiB
+128 locals/parameters per function, 64 levels of compiler nesting and 8 KiB
 per string. Default execution allows 100,000 instruction steps, 32 call frames
 and 1,024 operands per frame. Call/operand limits can be reduced but not raised
 above those bounds; `--instructions` changes the step budget. Each multiply or

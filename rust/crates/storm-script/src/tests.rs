@@ -1059,7 +1059,13 @@ fn compile_and_string_growth_limits_are_enforced() -> Result<()> {
     );
     assert!(Program::compile(&source).is_err());
     assert!(Program::compile(&" ".repeat(262145)).is_err());
-    assert!(eval("string", &format!("\"{}\"", "a".repeat(4097))).is_err());
+    assert!(
+        eval(
+            "string",
+            &format!("\"{}\"", "a".repeat(crate::MAX_STRING + 1))
+        )
+        .is_err()
+    );
     assert!(
         Program::compile("void main(){string s=\"a\";while(1){s=s+s;}}")?
             .call("main", &[], &mut (), Limits::default())
@@ -1157,7 +1163,7 @@ fn native_contracts_and_void_returns_fail_without_poisoning_later_calls() -> Res
     impl Host for BadHost {
         fn call(&mut self, name: &str, _: &[Value]) -> Result<Value> {
             Ok(if name == "oversized" {
-                Value::String("a".repeat(4097))
+                Value::String("a".repeat(crate::MAX_STRING + 1))
             } else {
                 Value::Void
             })

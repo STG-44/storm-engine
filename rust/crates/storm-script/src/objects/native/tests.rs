@@ -387,7 +387,10 @@ fn scalar_limits_reentrant_access_and_nan_errors_keep_original_side_effects() ->
         assert!(cell.read().is_err());
         assert!(cell.set(ScriptScalar::Int(1)).is_err());
     }
-    assert!(cell.set(ScriptScalar::String("x".repeat(4097))).is_err());
+    assert!(
+        cell.set(ScriptScalar::String("x".repeat(crate::MAX_STRING + 1)))
+            .is_err()
+    );
     assert!(cell.set(ScriptScalar::String("x\0y".into())).is_err());
     assert_eq!(cell.integer()?, 7);
     assert!(cell.float().is_err());

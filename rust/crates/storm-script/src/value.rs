@@ -1,7 +1,8 @@
 use crate::objects::{AttributeReference, Object, Reference};
 use anyhow::{Result, bail, ensure};
 
-pub const MAX_STRING: usize = 4096;
+// Decoded UTF-8 dialogue in the original scripts includes literals over 4 KiB.
+pub const MAX_STRING: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {

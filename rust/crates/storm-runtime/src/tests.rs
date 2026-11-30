@@ -2526,31 +2526,53 @@ fn configured_user_language_files_reuse_ids_and_close_the_last_reference() -> Re
 }
 
 #[test]
-fn configured_startup_allows_longer_main_without_widening_frame_fuel() -> Result<()> {
+fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> Result<()> {
     let temp = Temporary::new()?;
     std::fs::write(temp.0.join("engine.ini"), "run=main.c\n")?;
     std::fs::write(
         temp.0.join("main.c"),
         r#"
         #event_handler("frame", "Tick");
+        #event_handler("DialogEvent", "ProcessDialogEvent");
+        #event_handler("LAi_event_Character_TemplateComplite", "LAi_Character_TemplateComplite_Event");
+        #event_handler("arm", "Arm");
+        bool armed;
         void Busy() {
             int i, sum;
             for (i=0; i<20000; i++) sum += i;
         }
         void Main() { Busy(); Trace("main done"); }
-        void Tick() { Busy(); }
+        void ProcessDialogEvent() {
+            Busy();
+            Trace("dialogue done");
+            PostEvent("LAi_event_Character_TemplateComplite", 1);
+        }
+        void LAi_Character_TemplateComplite_Event() { Busy(); Trace("task done"); }
+        void Arm() { armed = true; }
+        void Tick() { if (armed) Busy(); }
         "#,
     )?;
     let game = GameDirectory::open(&temp.0)?;
     let trace = Trace::default();
     let mut engine = Startup::load(&game)?.engine(&game, ScriptEncoding::Utf8, host(&trace)?)?;
+    engine.frame(0)?;
+    engine.emit_event("DialogEvent", &mut Message::new("", vec![])?)?;
+    engine.frame(1)?;
+    engine.emit_event("arm", &mut Message::new("", vec![])?)?;
     let error = engine.frame(0).expect_err("normal frame instruction limit");
     let error = format!("{error:#}");
     assert!(
         error.contains("event frame, handler tick")
             && error.contains("script instruction budget exhausted")
     );
-    assert_eq!(*trace.borrow(), ["script:main done"]);
+    assert_eq!(
+        *trace.borrow(),
+        [
+            "script:main done",
+            "script:dialogue done",
+            "script:task done"
+        ]
+    );
     engine.shutdown()?;
     Ok(())
 }

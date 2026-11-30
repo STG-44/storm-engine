@@ -585,6 +585,16 @@ impl Host for NativeHost {
         message: Option<&Message>,
     ) -> Option<u64> {
         self.script_source.as_ref()?;
+        if matches!(
+            (event, function),
+            ("dialogevent", "processdialogevent")
+                | (
+                    "lai_event_character_templatecomplite",
+                    "lai_character_templatecomplite_event"
+                )
+        ) {
+            return Some(crate::config::GAME_STORY_ACTION_INSTRUCTIONS);
+        }
         let loading = match (event, function) {
             ("frame", "main_start" | "newgame_continue")
             | ("faderevent_endfade", "reloadendfade")

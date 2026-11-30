@@ -13,6 +13,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use equipment::{Equipment, GUN, Socket, weapon_sockets};
+use glam::Vec3;
 use movement::{Guidance, Input, Motion, Motor};
 use std::{
     cell::{Cell, Ref, RefCell},
@@ -223,7 +224,7 @@ impl Characters {
         for (id, actor) in actors {
             let (motion, notice) = actor
                 .try_borrow_mut()?
-                .prepare_move(patch, controls, elapsed);
+                .prepare_move(patch, controls, elapsed, manager);
             if let Some(notice) = notice {
                 notices.push((id, notice));
             }
@@ -344,6 +345,14 @@ enum Task {
     None,
     Stay,
     Travel { target: [f32; 3], running: bool },
+    Follow { target: EntityId, state: Follow },
+}
+
+#[derive(Clone, Copy)]
+enum Follow {
+    Starting,
+    Waiting,
+    Moving { running: bool },
 }
 
 impl Task {
@@ -353,6 +362,7 @@ impl Task {
             Self::Stay => "Stay",
             Self::Travel { running: false, .. } => "Goto point",
             Self::Travel { running: true, .. } => "Runto point",
+            Self::Follow { .. } => "Follow character",
         }
     }
 }
@@ -384,7 +394,13 @@ impl Actor {
     }
 
     fn set_task(&mut self, task: Task, restored: bool) -> bool {
-        self.task = task;
+        self.task = match task {
+            Task::Follow { target, .. } => Task::Follow {
+                target,
+                state: Follow::Starting,
+            },
+            _ => task,
+        };
         self.travel = None;
         if !matches!(task, Task::None) {
             self.set_fight_mode(false);
@@ -754,6 +770,7 @@ impl Actor {
         patch: Option<&Rc<LocationPatch>>,
         controls: Input,
         elapsed: f32,
+        manager: &EntityManager,
     ) -> (Option<Motion>, Option<CharacterNotice>) {
         let Some(model) = self.model.as_mut().filter(|_| self.published) else {
             return (None, None);
@@ -773,33 +790,96 @@ impl Actor {
                 None,
             );
         }
-        let mut input = if self.player && matches!(self.task, Task::None) {
-            controls
+        let (input, notice) = if let Task::Follow { target, state } = self.task {
+            self.follow(patch, manager, target, state)
+        } else if let Some(travel) = self.travel {
+            self.travel_input(patch, travel)
+        } else if self.player && matches!(self.task, Task::None) {
+            (controls, None)
         } else {
-            Input::default()
+            (Input::default(), None)
         };
-        let mut notice = None;
-        if let Some(travel) = self.travel {
-            match self.motor.guide(patch, self.pose, travel) {
-                Guidance::Input(directions) => input = directions,
-                outcome => {
-                    self.travel = None;
-                    let task = self.task.name();
-                    let event = if matches!(outcome, Guidance::Arrived) {
-                        self.task = Task::None;
-                        "Location_CharacterEndTask"
-                    } else {
-                        "Location_CharacterTaskFailure"
-                    };
-                    notice = Some(CharacterNotice { task, event });
-                }
-            }
-        }
         (
             self.motor
                 .propose(&mut self.pose, patch, input, self.fighting, elapsed),
             notice,
         )
+    }
+
+    fn travel_input(
+        &mut self,
+        patch: &Rc<LocationPatch>,
+        travel: Travel,
+    ) -> (Input, Option<CharacterNotice>) {
+        let task = self.task.name();
+        let event = match self.motor.guide(patch, self.pose, travel) {
+            Guidance::Input(directions) => return (directions, None),
+            Guidance::Arrived => {
+                self.task = Task::None;
+                "Location_CharacterEndTask"
+            }
+            Guidance::Blocked => "Location_CharacterTaskFailure",
+        };
+        self.travel = None;
+        (Input::default(), Some(CharacterNotice { task, event }))
+    }
+
+    fn follow(
+        &mut self,
+        patch: &Rc<LocationPatch>,
+        manager: &EntityManager,
+        target: EntityId,
+        state: Follow,
+    ) -> (Input, Option<CharacterNotice>) {
+        let task = self.task.name();
+        let position = {
+            let roster = self.characters.roster();
+            roster
+                .get(&target.raw())
+                .filter(|view| {
+                    target != self.id && view.location == self.location && manager.is_valid(target)
+                })
+                .map(|view| view.pose.position)
+        };
+        let Some(position) = position else {
+            self.task = Task::None;
+            return (
+                Input::default(),
+                Some(CharacterNotice {
+                    task,
+                    event: "Location_CharacterTaskFailure",
+                }),
+            );
+        };
+        let distance =
+            Vec3::from_array(position).distance_squared(Vec3::from_array(self.pose.position));
+        let mut input = Input::default();
+        let (state, event) = match state {
+            Follow::Starting | Follow::Waiting if distance > 2.5 * 2.5 => (
+                Follow::Moving { running: false },
+                Some("Location_CharacterFollowGo"),
+            ),
+            Follow::Starting => (Follow::Waiting, Some("Location_CharacterFollowStay")),
+            Follow::Waiting => (Follow::Waiting, None),
+            Follow::Moving { running } => {
+                let running = distance > 10.0 * 10.0 || running && distance >= 4.0 * 4.0;
+                let travel = Travel {
+                    target: position,
+                    radius: 1.5,
+                    running,
+                };
+                match self.motor.guide(patch, self.pose, travel) {
+                    Guidance::Input(directions) => {
+                        input = directions;
+                        (Follow::Moving { running }, None)
+                    }
+                    Guidance::Arrived => (Follow::Waiting, Some("Location_CharacterFollowStay")),
+                    Guidance::Blocked => (Follow::Waiting, Some("Location_CharacterTaskFailure")),
+                }
+            }
+        };
+        self.task = Task::Follow { target, state };
+        (input, event.map(|event| CharacterNotice { task, event }))
     }
 
     fn finish_move(
@@ -1056,6 +1136,10 @@ impl Actor {
                     kind @ ("goto point" | "runto point") => Task::Travel {
                         target: coordinates(message)?,
                         running: kind == "runto point",
+                    },
+                    "follow character" => Task::Follow {
+                        target: message.entity()?,
+                        state: Follow::Starting,
                     },
                     _ => bail!("unported native character task {name}"),
                 };

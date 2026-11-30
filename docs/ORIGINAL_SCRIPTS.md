@@ -574,7 +574,10 @@ original message formats. After preparing every actor's movement, the
 location resolves body contact with the original walking and combat
 radii and displacement shares. The resulting movement still traverses
 the PTC patch. Persistent contact emits `Location_CharacterColThreshold`.
-Positional character audio, native follow tasks, steering around nearby
+The `Follow character` task updates its destination from the live target
+and uses the original start, stop, run and walk thresholds. It emits the
+original follow and failure events and also drives the player during
+scripted sequences. Positional character audio, steering around nearby
 actors, skeletal crossfades, swimming and combat actions remain pending.
 
 `LocationCamera` follows the target, shortens its arm using the angular
@@ -594,8 +597,12 @@ draws portraits and status bars from the authored textures, and invokes
 the original command callbacks. `ActivePerkShower` uses the script's atlas
 and icon updates. The native `DIALOG` entity draws paged speech and
 responses from `dialog.ini`, writes the selected node back to the script,
-and releases the dialogue time scale on close. Voice playback and
-editable dialogue responses remain pending.
+and releases the dialogue time scale on close. Script strings accept up
+to 8 KiB after UTF-8 decoding to cover long original Russian dialogue
+such as the town tour in `Guide.c`. The configured game gives dialogue
+choices and character task completion a separate instruction budget so
+quest callbacks can rescan the original item table when changing actor
+type. Voice playback and editable dialogue responses remain pending.
 
 The unchanged new-game replay enters the opening ship compartment
 (`My_Campus`) and goes through all six visible nodes of Gérard's first
@@ -624,6 +631,10 @@ while the run animation and follow camera updated. He returned to a
 stationary pose after W was released.
 In a controlled contact check on the same original quay, walking Charles
 into a stationary NPC displaced that actor and restored a 0.70-unit gap.
+On macOS the replay opened Grégoire's original dialogue through
+`dlgReady` and accepted the tour using the configured Return binding.
+Charles followed Grégoire across Saint-Pierre without movement input.
+The original quest callback reached the tavern and opened `guide_4`.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the

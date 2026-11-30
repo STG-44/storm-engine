@@ -3,6 +3,8 @@ use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 
 const GAME_MAIN_INSTRUCTIONS: u64 = 1_000_000;
+// Dialogue and quest-driven task completion can change actor type and rescan the item table.
+pub(crate) const GAME_STORY_ACTION_INSTRUCTIONS: u64 = 1_000_000;
 // The original game initializes its rosters and location tables in the
 // startup and new-game loading callbacks.
 pub(crate) const GAME_LOADING_INSTRUCTIONS: u64 = 32_000_000;

@@ -891,6 +891,143 @@ fn native_npc_returns_from_a_route_and_reports_an_unreachable_point_to_script() 
 }
 
 #[test]
+fn native_follower_pursues_a_live_target_and_reports_the_original_events() -> Result<()> {
+    let files = quay_fixture()?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, hero, leader;
+        #event_handler("Location_CharacterFollowGo", "FollowGo");
+        #event_handler("Location_CharacterFollowStay", "FollowStay");
+        #event_handler("Location_CharacterTaskFailure", "FollowFailed");
+        #event_handler("move_far", "MoveFar");
+        #event_handler("park", "Park");
+        #event_handler("restore", "Restore");
+        #event_handler("remove_target", "RemoveTarget");
+        #event_handler("report_task", "ReportTask");
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            CreateEntity(&hero, "Player");
+            CreateEntity(&leader, "NPCharacter");
+            hero.id = "follower";
+            SendMessage(hero, "lss", 30200, "hero", "hero");
+            SendMessage(leader, "lss", 30200, "hero", "hero");
+            SendMessage(hero, "lffff", 30211, 1.0, 0.0, 1.0, 0.0);
+            SendMessage(leader, "lffff", 30211, 1.0, 0.0, 3.0, 0.0);
+            SendMessage(hero, "lsi", 30400, "Follow character", leader);
+            MapControl(CreateControl("ChrForward"),87);
+        }
+        void FollowGo() {
+            string task = GetEventData();
+            aref who = GetEventData();
+            if (who.id == "follower" && task == "Follow character") Trace("go");
+        }
+        void FollowStay() {
+            string task = GetEventData();
+            aref who = GetEventData();
+            if (who.id == "follower" && task == "Follow character") Trace("stay");
+        }
+        void FollowFailed() {
+            string task = GetEventData();
+            aref who = GetEventData();
+            if (who.id == "follower" && task == "Follow character") Trace("failed");
+        }
+        void MoveFar() { SendMessage(leader, "lffff", 30211, 7.8, 0.0, 9.7, 0.0); }
+        void Park() {
+            SendMessage(hero, "l", 30401);
+            SendMessage(hero, "ls", 30400, "Stay");
+            SendMessage(leader, "lffff", 30211, 1.0, 0.0, 3.0, 0.0);
+        }
+        void Restore() { SendMessage(hero, "l", 30402); }
+        void RemoveTarget() { DeleteClass(&leader); }
+        void ReportTask() {
+            string task;
+            SendMessage(hero, "le", 30403, &task);
+            Trace(task);
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |line| {
+        log.borrow_mut().push(line.to_owned());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let hero = engine.host.entities.first_id("Player").unwrap();
+    let characters = engine.host.characters.clone().unwrap();
+    let position = || characters.pose(hero).unwrap().position;
+    let actor_model = characters.view(hero).unwrap().model;
+    let control = |engine: &mut crate::Engine, pressed| {
+        engine.control_input(crate::ControlInput::Button { code: 87, pressed });
+    };
+    let fire = |engine: &mut crate::Engine, event| {
+        engine
+            .emit_event(event, &mut Message::new("", vec![])?)
+            .map(|_| ())
+    };
+    control(&mut engine, true);
+    for _ in 0..12 {
+        engine.frame(50)?;
+    }
+    assert_eq!(*trace.borrow(), ["stay"]);
+    assert_eq!(position(), [1.0, 0.0001, 1.0]);
+    control(&mut engine, false);
+
+    fire(&mut engine, "move_far")?;
+    let mut ran = false;
+    let mut walked_after_run = false;
+    for _ in 0..220 {
+        engine.frame(50)?;
+        let frame = models
+            .draws()?
+            .into_iter()
+            .find(|draw| draw.entity == actor_model)
+            .and_then(|draw| draw.character_frame)
+            .unwrap();
+        ran |= (2.0..3.0).contains(&frame);
+        walked_after_run |= ran && (1.0..2.0).contains(&frame);
+    }
+    assert!(ran && walked_after_run);
+    let near = position();
+    assert!((near[0] - 7.8).hypot(near[2] - 9.7) <= 1.5, "{near:?}");
+    assert_eq!(*trace.borrow(), ["stay", "go", "stay"]);
+    fire(&mut engine, "report_task")?;
+    fire(&mut engine, "park")?;
+    for _ in 0..12 {
+        engine.frame(50)?;
+    }
+    assert_eq!(position(), near);
+    fire(&mut engine, "restore")?;
+    engine.frame(50)?;
+    fire(&mut engine, "remove_target")?;
+    for _ in 0..12 {
+        engine.frame(50)?;
+    }
+    fire(&mut engine, "report_task")?;
+    assert_eq!(
+        *trace.borrow(),
+        [
+            "stay",
+            "go",
+            "stay",
+            "Follow character",
+            "go",
+            "failed",
+            "None"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn native_nearby_query_grows_the_script_array_and_respects_sight() -> Result<()> {
     let files = quay_fixture()?;
     let mut empty = [0u8; 72];
