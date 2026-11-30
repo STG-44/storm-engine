@@ -1,9 +1,9 @@
 //! PC movement inputs, authored locomotion actions and ground contact.
-use super::{Playback, Pose};
+use super::{Playback, Pose, Travel};
 use crate::{character_animation::Action, controls::Controls, location::walk};
 use glam::Vec3;
 use std::{
-    f32::consts::PI,
+    f32::consts::{PI, TAU},
     rc::{Rc, Weak},
 };
 use storm_core::{AttributeId, AttributeStore, EntityId};
@@ -88,6 +88,12 @@ struct Profile {
     speed: f32,
     blend: f32,
     turn: f32,
+}
+
+pub(super) enum Guidance {
+    Input(Input),
+    Arrived,
+    Blocked,
 }
 
 pub(super) struct Motor {
@@ -187,12 +193,7 @@ impl Motor {
         fighting: bool,
         elapsed: f32,
     ) {
-        if self.node.is_none() || !self.patch.ptr_eq(&Rc::downgrade(patch)) {
-            self.node = patch.find_node(pose.position).map(|(node, _)| node);
-            self.patch = Rc::downgrade(patch);
-            self.vy = 0.0;
-        }
-        let Some(node) = self.node else {
+        let Some(node) = self.ground_node(patch, *pose) else {
             return;
         };
         let speed = self.speed.advance(elapsed);
@@ -255,6 +256,51 @@ impl Motor {
             }
         };
         self.select(gait, model);
+    }
+
+    fn ground_node(&mut self, patch: &Rc<LocationPatch>, pose: Pose) -> Option<usize> {
+        if self.node.is_none() || !self.patch.ptr_eq(&Rc::downgrade(patch)) {
+            self.node = patch.find_node(pose.position).map(|(node, _)| node);
+            self.patch = Rc::downgrade(patch);
+            self.vy = 0.0;
+        }
+        self.node
+    }
+
+    pub fn guide(&mut self, patch: &Rc<LocationPatch>, pose: Pose, travel: Travel) -> Guidance {
+        let Some(node) = self.ground_node(patch, pose) else {
+            return Guidance::Blocked;
+        };
+        let Some((destination, floor)) = patch.find_node(travel.target) else {
+            return Guidance::Blocked;
+        };
+        let at = Vec3::from_array(pose.position);
+        let to = Vec3::new(travel.target[0], floor, travel.target[2]);
+        let Some(waypoint) = walk::next_waypoint(patch, node, at, destination, to) else {
+            return Guidance::Blocked;
+        };
+        let distance = (to.x - at.x).hypot(to.z - at.z);
+        if distance < travel.radius && (to.y - at.y).abs() < 1.8 {
+            return Guidance::Arrived;
+        }
+        let mut direction = waypoint - at;
+        direction.y = 0.0;
+        if direction.length_squared() == 0.0 {
+            direction = Vec3::new(to.x - at.x, 0.0, to.z - at.z);
+        }
+        let length = direction.length();
+        if length == 0.0 {
+            return Guidance::Blocked;
+        }
+        let (sin, cos) = pose.angle.sin_cos();
+        let limit = 0.9 - 0.1 * ((length - 0.5) / 1.5).clamp(0.0, 1.0);
+        let alignment = (direction.x * sin + direction.z * cos) / length;
+        Guidance::Input(Input {
+            moving: alignment >= limit,
+            running: travel.running && distance >= 1.5,
+            turn: (direction.x.atan2(direction.z) - pose.angle + PI).rem_euclid(TAU) - PI,
+            ..Input::default()
+        })
     }
 
     fn select(&mut self, gait: Gait, model: &mut Playback) {

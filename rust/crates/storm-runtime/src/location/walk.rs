@@ -21,6 +21,76 @@ pub(crate) fn advance(patch: &LocationPatch, node: usize, start: Vec3, goal: Vec
     supported(patch, node, Vec3::new(start.x, goal.y, start.z))
 }
 
+/// PtcData::FindPathDir walks the packed two-bit table, then refines the
+/// first edge point using the later edges on the same route.
+pub(crate) fn next_waypoint(
+    patch: &LocationPatch,
+    mut node: usize,
+    mut from: Vec3,
+    destination: usize,
+    to: Vec3,
+) -> Option<Vec3> {
+    if node == destination {
+        return Some(to);
+    }
+    let mut crossings = [(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO); 32];
+    let mut count = 0;
+    let column = destination >> 2;
+    if column >= patch.route_stride {
+        return None;
+    }
+    while node != destination && count < crossings.len() {
+        let triangle = patch.triangles.get(node)?;
+        let packed = *patch.routes.get(node * patch.route_stride + column)?;
+        let edge = usize::from((packed >> ((destination & 3) * 2)) & 3);
+        let next = usize::try_from(*triangle.neighbors.get(edge)?).ok()?;
+        let a = Vec3::from_array(patch.vertices[usize::from(triangle.vertices[edge])]);
+        let b = Vec3::from_array(patch.vertices[usize::from(triangle.vertices[(edge + 1) % 3])]);
+        crossings[count] = (a, b, from);
+        from = edge_point(a, b, from, to);
+        node = next;
+        count += 1;
+    }
+    Some(
+        crossings[..count]
+            .iter()
+            .rev()
+            .fold(to, |target, &(a, b, start)| edge_point(a, b, start, target)),
+    )
+}
+
+fn edge_point(a: Vec3, b: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+    let edge = b - a;
+    let normal = -outward(a, b).normalize_or_zero();
+    if normal == Vec2::ZERO {
+        return (a + b) * 0.5;
+    }
+    let plane = normal.dot(horizontal(a));
+    let target_distance = normal.dot(horizontal(to)) - plane;
+    if target_distance > 0.0 {
+        let weight = if horizontal(to - from).dot(horizontal(edge)) >= 0.0 {
+            0.99
+        } else {
+            0.01
+        };
+        return a + edge * weight;
+    }
+    let distance = normal.dot(horizontal(from)) - plane;
+    if distance == target_distance {
+        return (a + b) * 0.5;
+    }
+    let point = from + (to - from) * (distance / (distance - target_distance));
+    let start = a + edge * 0.001;
+    let end = a + edge * 0.999;
+    if (b - start).dot(point - start) <= 0.0 {
+        start
+    } else if (a - end).dot(point - end) <= 0.0 {
+        end
+    } else {
+        point
+    }
+}
+
 enum Trace {
     Arrived(usize, Vec3),
     Slide(Vec3),
@@ -149,15 +219,18 @@ mod tests {
             cells: vec![[0, 2]],
             cell_triangles: vec![0, 1],
             route_stride: 1,
-            routes: vec![0xff; 2],
+            routes: vec![0xf7, 0xfc],
             materials: Vec::new(),
         };
         let start = Vec3::new(0.25, 0.0, 0.25);
         let goal = Vec3::new(0.9, 0.0, 0.65);
+        let waypoint = next_waypoint(&patch, 0, start, 1, goal).unwrap();
+        assert!((waypoint.x + waypoint.z - 1.0).abs() < 1e-6);
         let step = advance(&patch, 0, start, goal);
         assert_eq!(step.node, 1);
         assert!((step.position.y - 0.5501).abs() < 1e-6 && step.bearing);
         patch.triangles[0].neighbors[1] = -1;
+        assert!(next_waypoint(&patch, 0, start, 1, goal).is_none());
         let blocked = advance(&patch, 0, start, goal);
         assert_eq!(blocked.node, 0);
         assert!(blocked.position.x > start.x && blocked.position.x + blocked.position.z < 1.0);

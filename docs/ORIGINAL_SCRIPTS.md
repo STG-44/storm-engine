@@ -562,8 +562,17 @@ movement speeds and turn rates authored in ANI actions, and selects the
 walk, run, reverse, and stair clips. It traverses adjacent PTC triangles,
 uses the current surface height, and slides at the boundary of the patch.
 Movement respects dialogue, location pause, and the free camera lock.
-Scripted pathfinding, character-to-character pushing, skeletal crossfades,
-swimming and combat actions remain pending.
+NPC point tasks follow the authored PTC route table for walking and
+running. Reaching a destination or encountering a disconnected route
+dispatches the corresponding script event. Each location schedules
+`CharactersStateUpdate` and the staggered `CharacterUpdate` callbacks.
+The nearby-character query supports the original distance, view sector
+and GM visibility tests, and fills the script's output array. The
+forward locator query can find a free waypoint when the best one is
+occupied. Character sound aliases reach the desktop mixer through the
+original message formats. Positional character audio, native follow
+tasks, character-to-character pushing, skeletal crossfades, swimming
+and combat actions remain pending.
 
 `LocationCamera` follows the target, shortens its arm using the angular
 collision volume against location GM triangles, and blends to fixed
@@ -625,7 +634,8 @@ from those two positions and can frame the guns beside the doorway.
 Its separate `camp_deck_w.gm` window model uses `LocationWindows`, which
 blends the authored texture alpha with depth testing and no depth writes.
 The location's boarding setup skips loading the outside sea and weather
-and sets the background color to black.
+and sets the background color to black. A Metal capture of the dialogue
+shot with only `camp_deck.gm` drawn still shows the guns and gunports.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

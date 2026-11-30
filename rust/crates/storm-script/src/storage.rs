@@ -5,7 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use storm_core::EntityId;
+use storm_core::{AttributeStore, EntityId};
 
 pub(crate) const MAX_ELEMENTS: usize = 4096;
 const MAX_ARRAY_CELLS: usize = 16384;
@@ -96,6 +96,22 @@ impl Array {
             .context("invalid array index")
     }
     pub(crate) fn resize(&self, count: i32) -> Result<()> {
+        self.resize_with(count, |kind| initial(kind, &self.0.world))
+    }
+    pub(crate) fn resize_in(&self, count: i32, store: &mut AttributeStore) -> Result<()> {
+        self.resize_with(count, |kind| {
+            if kind == Type::Object {
+                Ok(Value::Object(self.0.world.new_array_object(store)?))
+            } else {
+                Ok(kind.initial())
+            }
+        })
+    }
+    fn resize_with(
+        &self,
+        count: i32,
+        mut allocate: impl FnMut(Type) -> Result<Value>,
+    ) -> Result<()> {
         let count = usize::try_from(count).context("negative array size")?;
         ensure!(
             count > 0 && count <= MAX_ELEMENTS,
@@ -106,7 +122,7 @@ impl Array {
             let additional = count - old;
             self.0.budget.reserve(additional)?;
             let cells = (0..additional)
-                .map(|_| initial(self.0.kind, &self.0.world).map(Variable::new))
+                .map(|_| allocate(self.0.kind).map(Variable::new))
                 .collect::<Result<Vec<_>>>();
             match cells {
                 Ok(cells) => self.0.cells.borrow_mut().extend(cells),

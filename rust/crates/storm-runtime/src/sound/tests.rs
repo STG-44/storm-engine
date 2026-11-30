@@ -32,6 +32,7 @@ fn configured_sound_routes_script_commands_through_the_stereo_mixer() -> Result<
         #event_handler("stop_one","StopOne");
         #event_handler("stop_all","StopAll");
         #event_handler("thunder","Thunder");
+        #event_handler("character_sound","CharacterSound");
         void Main() {
             CreateEntity(&Sound,"SOUND");
             id = SendMessage(&Sound,"lsllll",77003,"music\tone.wav",4,1,0,1);
@@ -42,6 +43,13 @@ fn configured_sound_routes_script_commands_through_the_stereo_mixer() -> Result<
         void StopAll() { SendMessage(&Sound,"lll",77004,0,0); }
         void Thunder() {
             SendMessage(&Sound,"lsllllllfff",77003,"thunder",1,1,0,0,0,0,1000.0,590.0,1200.0);
+        }
+        void CharacterSound() {
+            object loc, speaker;
+            CreateEntity(&loc, "location");
+            CreateEntity(&speaker, "NPCharacter");
+            SendMessage(speaker, "s", "thunder");
+            SendMessage(speaker, "lss", 30373, "PlaySound", "thunder");
         }
         "#,
     )?;
@@ -130,6 +138,9 @@ fn configured_sound_routes_script_commands_through_the_stereo_mixer() -> Result<
         .filter_map(|_| samples.next())
         .fold(0.0_f32, f32::max);
     assert_eq!(thunder_peak, 0.25);
+    engine.emit_event("stop_all", &mut message)?;
+    engine.emit_event("character_sound", &mut message)?;
+    assert_eq!(count(), 2);
     engine.shutdown()?;
     Ok(())
 }

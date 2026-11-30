@@ -46,6 +46,9 @@ pub trait ScriptVariableAccess: std::any::Any {
     fn element(&self, _index: i32) -> Result<ScriptVariable> {
         bail!("script variable is not an array")
     }
+    fn resize(&self, _count: i32, _store: &mut AttributeStore) -> Result<()> {
+        bail!("script variable is not an array")
+    }
     fn attributes(&self, _store: &AttributeStore) -> Result<AttributeId> {
         bail!("script variable attribute access is not bound")
     }
@@ -102,6 +105,9 @@ impl ScriptVariable {
     }
     pub fn element(&self, index: i32) -> Result<Self> {
         self.0.element(index)
+    }
+    pub fn resize(&self, count: i32, store: &mut AttributeStore) -> Result<()> {
+        self.0.resize(count, store)
     }
     pub fn attributes(&self, store: &AttributeStore) -> Result<AttributeId> {
         self.0.attributes(store)

@@ -172,6 +172,15 @@ impl ScriptVariableAccess for Access {
             &self.world,
         )))
     }
+    fn resize(&self, count: i32, store: &mut AttributeStore) -> Result<()> {
+        self.check_store(store)?;
+        let value = self.variable()?.value()?;
+        self.validate(&value)?;
+        let Value::Array(array) = value else {
+            bail!("script variable is not an array");
+        };
+        array.resize_in(count, store)
+    }
     fn attributes(&self, store: &AttributeStore) -> Result<AttributeId> {
         self.attribute(&self.variable()?.value()?, store, true)
     }

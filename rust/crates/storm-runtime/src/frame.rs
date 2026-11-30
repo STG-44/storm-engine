@@ -281,6 +281,7 @@ impl Engine {
             self.host
                 .entities
                 .process_entity_stage(id, Stage::Execute, delta_ms)?;
+            self.execute_location_characters(id, delta_ms)?;
             if let Some((alarm, active)) = self.host.character_group_alarms.take(id) {
                 let mut message = Message::new(
                     "fl",
@@ -375,6 +376,78 @@ impl Engine {
                     .and_then(|interfaces| interfaces.take_video_event(id))
             {
                 self.event(event)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_location_characters(&mut self, location: EntityId, delta_ms: u32) -> Result<()> {
+        let Some(characters) = self.host.characters.clone().filter(|_| {
+            self.host.entities.is_valid(location)
+                && !self
+                    .host
+                    .location_navigation
+                    .as_ref()
+                    .is_some_and(|nav| nav.paused(location))
+        }) else {
+            return Ok(());
+        };
+        let Some(actors) = characters.location_actors(location) else {
+            return Ok(());
+        };
+        let delta = delta_ms.min(500);
+        let mut message = Message::new("f", vec![MessageValue::Float(delta as f32 * 0.001)])?;
+        self.runtime.emit(
+            "CharactersStateUpdate",
+            &mut message,
+            &mut self.host,
+            self.limits,
+        )?;
+        let mut remaining = delta;
+        loop {
+            if !self.host.entities.is_valid(location) {
+                return Ok(());
+            }
+            let step = remaining.min(100);
+            for &actor in &actors {
+                self.host
+                    .entities
+                    .process_entity_stage(actor, Stage::Execute, step)?;
+                if let Some(notice) = characters.take_notice(actor) {
+                    let event = if notice.arrived {
+                        "Location_CharacterEndTask"
+                    } else {
+                        "Location_CharacterTaskFailure"
+                    };
+                    let mut message = Message::new(
+                        "si",
+                        vec![
+                            MessageValue::String(notice.task.into()),
+                            MessageValue::Entity(actor),
+                        ],
+                    )?;
+                    self.runtime
+                        .emit(event, &mut message, &mut self.host, self.limits)?;
+                }
+            }
+            if remaining <= 100 {
+                break;
+            }
+            remaining -= step;
+        }
+        // Native PostUpdate uses the remaining substep and visits up to five actors.
+        characters.begin_updates(location, remaining as f32 * 0.001);
+        for _ in 0..5 {
+            let Some((actor, elapsed)) = characters.next_update(location) else {
+                break;
+            };
+            if self.host.entities.is_valid(actor) {
+                let mut message = Message::new(
+                    "if",
+                    vec![MessageValue::Entity(actor), MessageValue::Float(elapsed)],
+                )?;
+                self.runtime
+                    .emit("CharacterUpdate", &mut message, &mut self.host, self.limits)?;
             }
         }
         Ok(())

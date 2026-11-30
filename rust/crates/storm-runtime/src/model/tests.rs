@@ -509,8 +509,7 @@ fn player_fixture() -> Result<Files> {
     Ok(files)
 }
 
-#[test]
-fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Result<()> {
+fn quay_fixture() -> Result<Files> {
     let files = player_fixture()?;
     let resource = files.0.join("RESOURCE");
     let mut header = [0_u32; 19];
@@ -540,8 +539,11 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
         patch.extend(vertex.into_iter().flat_map(f32::to_le_bytes));
     }
     patch.extend([0_u32, 2].into_iter().flat_map(u32::to_le_bytes));
-    patch.extend([0, 0, 1, 0, 0xff, 0xff]);
-    std::fs::write(resource.join("MODELS/quay.ptc"), patch)?;
+    patch.extend([0, 0, 1, 0, 0xf7, 0xfc]);
+    std::fs::write(resource.join("MODELS/quay.ptc"), &patch)?;
+    let first_routes = patch.len() - 2;
+    patch[first_routes..].fill(0xff);
+    std::fs::write(resource.join("MODELS/quay_disconnected.ptc"), patch)?;
     std::fs::write(
         resource.join("animation/hero.ani"),
         r#"animation=hero.an
@@ -569,6 +571,12 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
         "#,
     )?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    Ok(files)
+}
+
+#[test]
+fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Result<()> {
+    let files = quay_fixture()?;
     std::fs::write(
         files.0.join("main.c"),
         r#"
@@ -676,6 +684,171 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
     assert!(!engine.host.entities.is_valid(departing_visitor));
     assert!(!models.live_ids()?.contains(&old_model));
     assert_eq!(position(&engine).position, [2.0, 0.0001, 2.0]);
+    Ok(())
+}
+
+#[test]
+fn native_npc_returns_from_a_route_and_reports_an_unreachable_point_to_script() -> Result<()> {
+    let files = quay_fixture()?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, citizen;
+        int phase;
+        #event_handler("CharacterUpdate", "UpdateCitizen");
+        #event_handler("Location_CharacterEndTask", "Reached");
+        #event_handler("Location_CharacterTaskFailure", "Failed");
+        #event_handler("break_route", "BreakRoute");
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            citizen.id = "citizen";
+            CreateEntity(&citizen, "NPCharacter");
+            SendMessage(citizen, "lss", 30200, "hero", "hero");
+            SendMessage(citizen, "lffff", 30211, 2.0, 0.0, 2.0, 0.0);
+        }
+        void UpdateCitizen() {
+            aref actor = GetEventData();
+            float elapsed = GetEventData();
+            if (phase == 0 && elapsed > 0) {
+                phase = 1;
+                if (actor.id == "citizen" && SendMessage(actor, "lsfff", 30400, "Goto point", 6.0, 0.0, 4.0))
+                    Trace("started");
+            }
+        }
+        void Reached() {
+            string task = GetEventData();
+            aref actor = GetEventData();
+            float x, y, z;
+            SendMessage(actor, "leee", 30202, &x, &y, &z);
+            if (task == "Goto point" && x > 5.5 && z > 3.5) {
+                Trace("reached");
+                SendMessage(actor, "lsfff", 30400, "Runto point", 2.0, 0.0, 2.0);
+            }
+            if (task == "Runto point" && x < 2.65 && z < 2.65) Trace("returned");
+        }
+        void BreakRoute() {
+            SendMessage(loc, "ls", 30120, "quay_disconnected");
+            SendMessage(citizen, "lsfff", 30400, "Goto point", 6.0, 0.0, 4.0);
+        }
+        void Failed() {
+            string task = GetEventData();
+            aref actor = GetEventData();
+            if (task == "Goto point" && actor.id == "citizen") Trace("unreachable");
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |line| {
+        log.borrow_mut().push(line.to_owned());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    for _ in 0..100 {
+        engine.frame(100)?;
+    }
+    assert_eq!(*trace.borrow(), ["started", "reached", "returned"]);
+    engine.emit_event("break_route", &mut Message::new("", vec![])?)?;
+    for _ in 0..10 {
+        engine.frame(100)?;
+    }
+    assert_eq!(
+        *trace.borrow(),
+        ["started", "reached", "returned", "unreachable"]
+    );
+    Ok(())
+}
+
+#[test]
+fn native_nearby_query_grows_the_script_array_and_respects_sight() -> Result<()> {
+    let files = quay_fixture()?;
+    let mut empty = [0u8; 72];
+    empty[..4].copy_from_slice(b"50.1");
+    std::fs::write(
+        files.0.join("RESOURCE/MODELS/routes.gm"),
+        with_labels(
+            &empty,
+            &[
+                ("goto", "side", [6.0, 0.0, 4.0]),
+                ("goto", "advance", [4.5, 0.0, 7.0]),
+                ("goto", "occupied", [3.0, 0.0, 8.0]),
+            ],
+        ),
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, hero, near, far, behind, found[2];
+        #event_handler("sight", "Sight");
+        void Spawn(ref citizen, int index, float z) {
+            CreateEntity(citizen, "NPCharacter");
+            citizen.index = index;
+            SendMessage(citizen, "lss", 30200, "hero", "hero");
+            SendMessage(citizen, "lffff", 30211, 3.0, 0.0, z, 0.0);
+        }
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            SendMessage(loc, "lssl", 30100, "routes", "", 10);
+            SendMessage(loc, "l", 30130);
+            CreateEntity(&hero, "Player");
+            SendMessage(hero, "lss", 30200, "hero", "hero");
+            SendMessage(hero, "lffff", 30211, 3.0, 0.0, 4.0, 0.0);
+            Spawn(&far, 40, 8.0);
+            Spawn(&behind, 30, 1.0);
+            Spawn(&near, 15, 5.5);
+            string waypoint;
+            if (SendMessage(hero, "lsse", 30373, "FindForvardLocator", "goto", &waypoint)
+                && waypoint == "advance") Trace("free waypoint");
+            int n;
+            SendMessage(hero, "leeffffll", 30370, &found, &n, 6.0, -1.0, -1.0, 0.0, false, true);
+            if (n == 3 && GetArraySize(&found) == 3
+                && found[0].index == "15" && found[1].index == "30" && found[2].index == "40"
+                && stf(found[0].dist) == 1.5 && stf(found[0].dx) == 0.0
+                && stf(found[0].dy) == 0.9 && stf(found[0].dz) == 1.5) Trace("sorted");
+        }
+        void Sight() {
+            int n;
+            SendMessage(hero, "leeffffll", 30370, &found, &n, 6.0, -1.0, 60.0, 0.01, true, true);
+            if (n == 1 && found[0].index == "15") Trace("visible");
+            if (SendMessage(hero, "li", 30371, near) && !SendMessage(hero, "li", 30371, far))
+                Trace("occluded");
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |line| {
+        log.borrow_mut().push(line.to_owned());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models)?;
+    engine.frame(0)?;
+    let location = engine.host.entities.first_id("location").unwrap();
+    engine.host.location_collisions.as_ref().unwrap().add(
+        location,
+        EntityId::INVALID,
+        storm_formats::geometry::CollisionMesh {
+            vertices: vec![[0.0, 0.0, 7.0], [6.0, 0.0, 7.0], [3.0, 5.0, 7.0]],
+            triangles: vec![[0, 1, 2]],
+        },
+    );
+    engine.emit_event("sight", &mut Message::new("", vec![])?)?;
+    assert_eq!(
+        *trace.borrow(),
+        ["free waypoint", "sorted", "visible", "occluded"]
+    );
     Ok(())
 }
 

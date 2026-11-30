@@ -102,6 +102,9 @@ impl World {
             .attributes
             .try_borrow_mut()
             .context("reentrant attribute access")?;
+        self.prepare_in(&mut store, nodes, names)
+    }
+    fn prepare_in(&self, store: &mut AttributeStore, nodes: usize, names: usize) -> Result<()> {
         for id in self.0.released.borrow_mut().drain(..) {
             self.0.owners.borrow_mut().remove(&id);
             store.drop_root(id)?;
@@ -121,6 +124,10 @@ impl World {
         self.prepare(1, 1)?;
         let root = self.0.attributes.borrow_mut().create_root()?;
         Ok(self.owned_object(root, entity, false))
+    }
+    pub(crate) fn new_array_object(&self, store: &mut AttributeStore) -> Result<Object> {
+        self.prepare_in(store, 1, 1)?;
+        Ok(self.owned_object(store.create_root()?, EntityId::INVALID, false))
     }
     fn owned_object(&self, root: AttributeId, entity: EntityId, initialized: bool) -> Object {
         let owner = Rc::new(Owner {

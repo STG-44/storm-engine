@@ -7,7 +7,7 @@ use crate::{GameDirectory, NativeHost, Section, Service, ServiceFrame, random::R
 use anyhow::{Context, Result, ensure};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, mixer::Mixer};
 use std::{cell::RefCell, fs::File, io::BufReader, rc::Rc};
-use storm_core::{Entity, EntityInit, Message, ScriptScalar};
+use storm_core::{Entity, EntityInit, EntityMessage, Message, ScriptScalar, Value};
 
 const REALIZE: u8 = 1;
 const PLAY: i32 = 77003;
@@ -28,6 +28,24 @@ const PCM_3D: i32 = 1;
 const STREAMED_STEREO: i32 = 2;
 const PCM_STEREO: i32 = 4;
 const MAX_VOICES: usize = 150;
+
+pub(crate) fn play_character_sound(context: &mut EntityMessage<'_>, name: &str) -> Result<bool> {
+    let Some(sound) = context.manager.first_id("Sound") else {
+        return Ok(false);
+    };
+    let mut message = Message::new(
+        "lsl",
+        vec![
+            Value::Long(PLAY),
+            Value::String(name.into()),
+            Value::Long(PCM_3D),
+        ],
+    )?;
+    Ok(context
+        .manager
+        .send_message_with_attributes(sound, &mut message, context.store)?
+        != 0)
+}
 
 #[derive(Clone)]
 pub(crate) struct Sound(Rc<RefCell<State>>);

@@ -331,6 +331,7 @@ impl Entity for Location {
         context.manager.set_layer_type(1, LayerType::Realize)?;
         context.manager.add_to_layer(0, context.id, 10)?;
         context.manager.add_to_layer(1, context.id, 100000)?;
+        self.characters.open_location(self.id);
         self.navigation
             .0
             .borrow_mut()
