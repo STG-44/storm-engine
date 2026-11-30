@@ -194,7 +194,7 @@ impl Location {
                 } else if technique.eq_ignore_ascii_case("LocationWaterFall") {
                     DrawPart::LocationWaterfall
                 } else {
-                    DrawPart::Body
+                    DrawPart::LocationGeometry
                 };
                 let mut lighting = self.lighting.clone();
                 lighting.authored_diffuse = part == DrawPart::LocationWaterfall;

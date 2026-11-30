@@ -596,6 +596,7 @@ struct DrawMesh {
 enum Material {
     Opaque,
     Menu,
+    LocationGeometry,
     LocationWindows,
     LocationWaterfall,
     Grass,
@@ -805,6 +806,14 @@ impl ModelScene {
 
     pub fn menu(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
         Self::with_material(gpu, format, asset, Material::Menu, 0)
+    }
+
+    pub fn location_geometry(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        asset: &ModelAsset,
+    ) -> Result<Self> {
+        Self::with_material(gpu, format, asset, Material::LocationGeometry, 0)
     }
 
     pub fn location_windows(
@@ -1134,7 +1143,8 @@ impl ModelScene {
         let depth = Some(opaque_depth());
         let target = Some(wgpu::ColorTargetState {
             format,
-            blend: (material != Material::Opaque).then_some(wgpu::BlendState::ALPHA_BLENDING),
+            blend: (!matches!(material, Material::Opaque | Material::LocationGeometry))
+                .then_some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1172,9 +1182,17 @@ impl ModelScene {
                 compilation_options: Default::default(),
                 buffers: &vertex_buffers,
             },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
+            primitive: if material == Material::LocationGeometry || material.transparent_location()
+            {
+                // GM indices keep their screen-space order after the model and
+                // view Z reflections. D3DCULL_CCW keeps clockwise front faces.
+                wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Cw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                }
+            } else {
+                Default::default()
             },
             depth_stencil: depth.clone().map(|mut state| {
                 if material.transparent_location() {
@@ -1186,7 +1204,7 @@ impl ModelScene {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some(match material {
-                    Material::Opaque => "fragment_main",
+                    Material::Opaque | Material::LocationGeometry => "fragment_main",
                     Material::Menu => "menu_fragment",
                     Material::LocationWindows => "location_windows_fragment",
                     Material::LocationWaterfall => "location_waterfall_fragment",

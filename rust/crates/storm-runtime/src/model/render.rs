@@ -165,6 +165,8 @@ impl ModelScenes {
                     ModelScene::instanced(gpu, self.format, &draw.asset)?
                 } else if matches!(draw.part, DrawPart::MenuItem(..)) {
                     ModelScene::menu(gpu, self.format, &draw.asset)?
+                } else if draw.part == DrawPart::LocationGeometry {
+                    ModelScene::location_geometry(gpu, self.format, &draw.asset)?
                 } else if draw.part == DrawPart::LocationWindows {
                     ModelScene::location_windows(gpu, self.format, &draw.asset)?
                 } else if draw.part == DrawPart::LocationWaterfall {
@@ -217,6 +219,7 @@ impl ModelScenes {
             let keep = match owner.part {
                 DrawPart::Body
                 | DrawPart::Character
+                | DrawPart::LocationGeometry
                 | DrawPart::LocationWindows
                 | DrawPart::LocationWaterfall
                 | DrawPart::Grass(_) => live.contains(&owner.id),

@@ -654,9 +654,12 @@ The opening quest places Charles and Gérard at `rld/loc2` and
 from those two positions and can frame the guns beside the doorway.
 Its separate `camp_deck_w.gm` window model uses `LocationWindows`, which
 blends the authored texture alpha with depth testing and no depth writes.
+Static location geometry, windows and waterfalls use the original D3D9
+back-face culling convention while keeping the GM index order.
 The location's boarding setup skips loading the outside sea and weather
-and sets the background color to black. A Metal capture of the dialogue
-shot with only `camp_deck.gm` drawn still shows the guns and gunports.
+and leaves the background black. Metal captures from the original
+dialogue camera still show the guns and gunports after restoring culling,
+including with only `camp_deck.gm` drawn.
 
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.

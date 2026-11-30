@@ -2,6 +2,74 @@ use super::*;
 
 #[test]
 #[ignore = "requires a native GPU or software Vulkan"]
+fn location_geometry_keeps_only_clockwise_faces() -> Result<()> {
+    let mut asset = ModelAsset::sail_demo()?;
+    let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    texture.extend([0, 255, 0, 255]);
+    asset.textures[0] = storm_formats::texture::Texture::read(&texture)?;
+    let left = [[-1.5, -0.6, 0.0], [-0.9, 0.6, 0.0], [-0.3, -0.6, 0.0]];
+    let right = left.map(|[x, y, z]| [x + 1.8, y, z]);
+    asset.meshes = vec![assets::Mesh {
+        lighting: None,
+        ship_node: None,
+        dynamic: None,
+        vertices: left
+            .into_iter()
+            .chain(right)
+            .map(|position| ModelVertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5; 2],
+                uv1: [0.5; 2],
+                color: [1.0; 4],
+            })
+            .collect(),
+        indices: vec![0, 1, 2, 3, 5, 4],
+        texture: 0,
+        sail: None,
+        rigging: None,
+    }];
+    let instance = crate::create_instance(wgpu::Backends::PRIMARY)?;
+    let gpu = pollster::block_on(Gpu::request(&instance, None))?;
+    let camera = OrbitCamera::from_native_view(
+        [0.0, 0.0, -4.0],
+        [0.0; 3],
+        [0.0, 1.0, 0.0],
+        1.3,
+        [0.1, 50.0],
+    )?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let capture = |scene: &mut ModelScene| -> Result<[usize; 2]> {
+        scene.set_native_model_matrix(Some(Mat4::IDENTITY.to_cols_array()))?;
+        let image = crate::render_offscreen_with(&gpu, 192, 108, 0.0, |encoder, target| {
+            scene.draw(
+                &gpu,
+                encoder,
+                target,
+                192,
+                108,
+                0.0,
+                &camera,
+                SailWind::default(),
+            )
+        })?;
+        let mut halves = [0; 2];
+        for (index, pixel) in image.rgba.chunks_exact(4).enumerate() {
+            if pixel[0] == 0 && pixel[1] > 120 && pixel[2] == 0 {
+                halves[(index % 192) / 96] += 1;
+            }
+        }
+        Ok(halves)
+    };
+    let [left, right] = capture(&mut ModelScene::new(&gpu, format, &asset)?)?;
+    assert!(left > 100 && right > 100);
+    let [front, back] = capture(&mut ModelScene::location_geometry(&gpu, format, &asset)?)?;
+    assert_eq!([front, back], [left, 0]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native GPU or software Vulkan"]
 fn static_instances_render_each_placement_and_can_be_hidden() -> Result<()> {
     let mut asset = ModelAsset::sail_demo()?;
     asset.meshes = vec![assets::Mesh {

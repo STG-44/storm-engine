@@ -2516,7 +2516,7 @@ fn authored_location_windows_blend_low_alpha_over_opaque_models() -> Result<()> 
     let draws = models.draws()?;
     assert_eq!(draws.len(), 2);
     assert_eq!(draws[0].part, DrawPart::LocationWindows);
-    assert_eq!(draws[1].part, DrawPart::Body);
+    assert_eq!(draws[1].part, DrawPart::LocationGeometry);
 
     let instance = storm_render::create_instance(wgpu::Backends::PRIMARY)?;
     let gpu = pollster::block_on(storm_render::Gpu::request(&instance, None))?;
