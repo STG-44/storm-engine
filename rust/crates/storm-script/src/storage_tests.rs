@@ -249,6 +249,79 @@ fn zero_and_single_element_declarations_are_scalars_and_bad_indices_fail_located
 }
 
 #[test]
+fn array_index_faults_unwind_statements_and_failed_event_handlers() -> Result<()> {
+    #[derive(Default)]
+    struct Diagnostics(Vec<String>);
+    impl Host for Diagnostics {
+        fn call(&mut self, name: &str, _: &[Value]) -> Result<Value> {
+            anyhow::bail!("unexpected native function {name}");
+        }
+        fn script_diagnostic(&mut self, message: &str) {
+            self.0.push(message.into());
+        }
+    }
+    let mut runtime = Runtime::compile(
+        r#"
+        #event_handler("load_town", "Generate");
+        #event_handler("load_town", "Finish");
+        object ships[900], player;
+        int progress;
+        void Generate() {
+            progress += 1;
+            if (5 - sti(ships[sti(player.ship.type)].class) > 0) progress += 1000;
+        }
+        void Finish() { progress += 10; }
+        int ReadClass() { return sti(ships[sti(player.ship.type)].class); }
+        int RequireClass() { return ReadClass() + 1; }
+        int RequireDynamic() { string action="ReadClass"; return (call action()) + 1; }
+        int Main() {
+            player.ship.type = 1000;
+            Generate();
+            string action = "ReadClass";
+            call action();
+            Finish();
+            return progress;
+        }
+        int Check() { return progress; }
+        "#,
+    )?;
+    let mut host = Diagnostics::default();
+    let limits = Limits::default();
+    assert_eq!(
+        runtime.call("main", &[], &mut host, limits)?,
+        Value::Int(11)
+    );
+    assert_eq!(host.0.len(), 2);
+    assert!(host.0[0].contains("generate"));
+    assert!(host.0[1].contains("readclass"));
+    assert!(
+        host.0
+            .iter()
+            .all(|line| line.contains("invalid array index 1000 (size 900)"))
+    );
+    for function in ["requireclass", "requiredynamic"] {
+        let error = runtime.call(function, &[], &mut host, limits).unwrap_err();
+        assert!(error.is::<crate::storage::ArrayIndexFault>());
+    }
+    assert_eq!(host.0.len(), 2);
+
+    runtime.emit(
+        "load_town",
+        &mut storm_core::Message::new("", vec![])?,
+        &mut host,
+        limits,
+    )?;
+    assert_eq!(
+        runtime.call("check", &[], &mut host, limits)?,
+        Value::Int(22)
+    );
+    assert_eq!(runtime.completed_handlers(), 1);
+    assert_eq!(host.0.len(), 3);
+    assert!(host.0[2].contains("event load_town, handler generate"));
+    Ok(())
+}
+
+#[test]
 fn global_and_array_limits_reject_bad_declarations_and_reclaim_failed_call_allocations()
 -> Result<()> {
     for source in [

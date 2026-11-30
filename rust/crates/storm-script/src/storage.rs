@@ -10,6 +10,24 @@ use storm_core::{AttributeStore, EntityId};
 pub(crate) const MAX_ELEMENTS: usize = 4096;
 const MAX_ARRAY_CELLS: usize = 16384;
 
+#[derive(Debug)]
+pub(crate) struct ArrayIndexFault {
+    index: i32,
+    length: usize,
+}
+
+impl std::fmt::Display for ArrayIndexFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "invalid array index {} (size {})",
+            self.index, self.length
+        )
+    }
+}
+
+impl std::error::Error for ArrayIndexFault {}
+
 #[derive(Clone, Default)]
 pub(crate) struct Budget(Rc<Cell<usize>>);
 impl Budget {
@@ -94,6 +112,16 @@ impl Array {
             .get(index)
             .cloned()
             .context("invalid array index")
+    }
+
+    pub(crate) fn script_element(&self, index: i32) -> Result<Variable> {
+        self.element(index).map_err(|_| {
+            ArrayIndexFault {
+                index,
+                length: self.len(),
+            }
+            .into()
+        })
     }
     pub(crate) fn resize(&self, count: i32) -> Result<()> {
         self.resize_with(count, |kind| initial(kind, &self.0.world))

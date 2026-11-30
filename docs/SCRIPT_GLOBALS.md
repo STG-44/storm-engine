@@ -52,6 +52,13 @@ Rust deliberately never reproduces undefined pointer access. An lvalue already
 selected before its RHS removes that element remains a checked temporary cell
 until the instruction finishes. Its write does not reinsert it into the array.
 
+An out-of-range script index aborts its current function and carries the source
+location, index and array size. At a standalone script call, the caller logs
+the fault and resumes after the call, following the retained
+`BC_CallFunction` flow. An event logs a failed handler and continues with the
+next handler. Calls that need a return value propagate the fault, and native
+array access still reports a checked error to the caller.
+
 Array declarations are capped at 4,096 elements, with a shared 16,384 live array
 cell budget across globals, local frames and retained arrays. There are at most
 128 global declarations. Shrinking, failed allocations and unwound calls release

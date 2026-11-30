@@ -1607,7 +1607,12 @@ impl Compiler<'_> {
         );
         self.expect("(")?;
         let arguments = self.call_arguments(false)?;
-        self.emit(Instruction::DynamicCall(slot, arguments));
+        let site = if in_expression {
+            CallSite::Expression
+        } else {
+            CallSite::Statement
+        };
+        self.emit(Instruction::DynamicCall(slot, arguments, site));
         Ok(())
     }
     fn call_arguments(&mut self, first_by_reference: bool) -> Result<usize> {

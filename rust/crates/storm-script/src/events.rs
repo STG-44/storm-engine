@@ -442,10 +442,19 @@ impl Program {
             if let Some(fuel) = saved_fuel {
                 execution.fuel = fuel;
             }
-            let value = value?;
-            execution.events.completed = execution.events.completed.saturating_add(1);
-            if value != Value::Void {
-                result = Some(value);
+            match value {
+                Ok(value) => {
+                    execution.events.completed = execution.events.completed.saturating_add(1);
+                    if value != Value::Void {
+                        result = Some(value);
+                    }
+                }
+                // ProcessEvent moves on after an aborted script handler.
+                Err(error) if error.is::<crate::storage::ArrayIndexFault>() => {
+                    execution.host.script_diagnostic(&format!("{error:#}"));
+                    result = None;
+                }
+                Err(error) => return Err(error),
             }
             if execution.break_events {
                 break;

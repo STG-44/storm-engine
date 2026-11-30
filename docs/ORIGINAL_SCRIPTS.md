@@ -635,6 +635,11 @@ On macOS the replay opened Grégoire's original dialogue through
 `dlgReady` and accepted the tour using the configured Return binding.
 Charles followed Grégoire across Saint-Pierre without movement input.
 The original quest callback reached the tavern and opened `guide_4`.
+An additional replay forced the original monk generation branch to
+access `RealShips[1000]` in a table of 900 entries. The VM reported the
+source location and the caller continued loading the town. With optional
+ambient spawns disabled by the test's random draws, the town rendered after
+the fade and the original guide tour again reached `guide_4`.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the

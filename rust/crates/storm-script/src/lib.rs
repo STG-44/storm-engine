@@ -34,7 +34,7 @@ pub trait Host {
     fn load_script_source(&mut self, _path: &str) -> Result<String> {
         bail!("runtime script source is not bound by this host")
     }
-    /// A failed LoadSegment returns false and reports its source error here.
+    /// Reports a recoverable script diagnostic, including failed LoadSegment calls.
     fn script_diagnostic(&mut self, _message: &str) {}
     /// Resolve a #libriary name through explicit registrations. Called before
     /// fresh script state; the embedding owns idempotence and native bindings.
@@ -250,7 +250,7 @@ enum Instruction {
     JumpIfExpressionNonZero(usize),
     Short(usize, bool),
     Call(String, usize, CallSite),
-    DynamicCall(Slot, usize),
+    DynamicCall(Slot, usize, CallSite),
     Return(bool, usize),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -512,7 +512,7 @@ impl Program {
                             bail!("index on scalar");
                         };
                         targets.push(SelectedVariable {
-                            variable: array.element(index)?,
+                            variable: array.script_element(index)?,
                             indirect,
                             slot: base.slot,
                             index: Some(index),
@@ -554,7 +554,7 @@ impl Program {
                                         bail!("index on scalar");
                                     };
                                     execution.store_variable(
-                                        &array.element(*index)?,
+                                        &array.script_element(*index)?,
                                         value,
                                         true,
                                     )?;
@@ -700,13 +700,14 @@ impl Program {
                             ip = *target;
                         }
                     }
-                    Instruction::Call(_, count, _) | Instruction::DynamicCall(_, count) => {
+                    Instruction::Call(_, count, site)
+                    | Instruction::DynamicCall(_, count, site) => {
                         ensure!(stack.len() >= *count, "script argument stack underflow");
                         let args = stack.split_off(stack.len() - count);
                         let dynamic_name;
                         let callee = match &located.op {
                             Instruction::Call(callee, _, _) => callee,
-                            Instruction::DynamicCall(slot, _) => {
+                            Instruction::DynamicCall(slot, _, _) => {
                                 // CALL reads the name after evaluating the
                                 // arguments, including any mutations they make.
                                 let Value::String(name) =
@@ -719,7 +720,18 @@ impl Program {
                             }
                             _ => unreachable!(),
                         };
-                        let result = self.invoke(callee, &args, execution, depth + 1)?;
+                        let result = match self.invoke(callee, &args, execution, depth + 1) {
+                            Err(error)
+                                if *site == CallSite::Statement
+                                    && error.is::<storage::ArrayIndexFault>() =>
+                            {
+                                // BC_CallFunction restores the caller after an
+                                // aborted callee. A statement needs no return value.
+                                execution.host.script_diagnostic(&format!("{error:#}"));
+                                Value::Void
+                            }
+                            result => result?,
+                        };
                         if matches!(&located.op, Instruction::DynamicCall(..)) {
                             execution
                                 .state
