@@ -94,10 +94,9 @@ impl CharacterView {
 pub(crate) struct Characters(Rc<RefCell<BTreeMap<u64, CharacterView>>>);
 
 impl Characters {
-    pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()> {
-        let characters = Self::default();
+    pub(crate) fn register(&self, host: &mut NativeHost, game: GameDirectory) -> Result<()> {
         for class in ["Player", "NPCharacter"] {
-            let characters = characters.clone();
+            let characters = self.clone();
             let models = host.models.clone();
             let navigation = host.location_navigation.clone();
             let animations = host.character_animations.clone();
@@ -130,7 +129,7 @@ impl Characters {
                 }))
             })?;
         }
-        host.characters = Some(characters);
+        host.characters = Some(self.clone());
         Ok(())
     }
 
@@ -146,7 +145,7 @@ impl Characters {
         self.0.borrow()
     }
 
-    fn occupied(
+    pub(crate) fn occupied(
         &self,
         location: EntityId,
         ignore: EntityId,
@@ -162,8 +161,9 @@ impl Characters {
             }
             let [dx, dy, dz] =
                 std::array::from_fn(|axis| position[axis] - view.pose.position[axis]);
-            // Supervisor::CheckPosition uses the native squared-distance comparison.
-            dy.abs() <= 1.8 * 0.8 && dx * dx + dz * dz <= 0.4 * 0.8
+            let radius = if view.fighting { 1.5 } else { 0.7 };
+            // Supervisor::CheckPosition compares squared horizontal distance to a scaled radius.
+            dy.abs() <= 1.8 * 0.8 && dx * dx + dz * dz <= radius * 0.8
         })
     }
 }

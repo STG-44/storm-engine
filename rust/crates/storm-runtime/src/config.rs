@@ -143,8 +143,9 @@ impl Startup {
         for library in runtime.libraries() {
             host.register_game_library(&library.name, game)?;
         }
+        let characters = crate::character::Characters::default();
         crate::locator::register(&mut host, game.clone())?;
-        crate::location::register(&mut host, game.clone())?;
+        crate::location::register(&mut host, game.clone(), characters.clone())?;
         crate::particles::register(&mut host, game.clone())?;
         crate::sea::Seas::register(&mut host, game.clone())?;
         crate::animals::Animals::register(&mut host, game.clone())?;
@@ -163,7 +164,7 @@ impl Startup {
         crate::sky::Skies::register(&mut host, game.clone())?;
         crate::teleport::register(&mut host, game.clone())?;
         crate::character_animation::CharacterAnimations::register(&mut host, game.clone())?;
-        crate::character::Characters::register(&mut host, game.clone())?;
+        characters.register(&mut host, game.clone())?;
         crate::character_groups::register(&mut host)?;
         crate::grass::Grass::register(&mut host, game.clone())?;
         crate::location_camera::Cameras::register(&mut host, game)?;

@@ -590,11 +590,13 @@ diffuse channels in the original order. The configured game gives its
 reload and guide-setup handlers the loading instruction budget. The
 unchanged replay reaches `FortFrance_town`, processes the
 `Martinique_grass.grs` patch, and loads the fountain surfaces and
-mill wheel. Location models accept the authored initial and continuous
+windmill blades. Location models accept the authored initial and continuous
 rotation, and their two texture stages scroll independently. The fountain
 uses the first stage for color and multiplies both stages' alpha.
-The replay enters town character initialization and reaches the
-citizen generator's free-position query.
+The town's citizen generator checks spawn positions against live characters
+in that location. The native query uses the original vertical threshold
+and the normal or combat radius. The unchanged replay passes citizen
+placement and reaches the location's `AddRats` command.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the

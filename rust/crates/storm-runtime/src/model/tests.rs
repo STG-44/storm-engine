@@ -655,10 +655,17 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
             float x,y,z;
             SendMessage(player,"leee",30202,&x,&y,&z);
             if (IsEntity(model) && x == 1.0 && y == 4.0 && z == -2.0) Trace("spawned");
+            if (!SendMessage(loc,"lfff",30150,1.7,4.0,-2.0)
+                && SendMessage(loc,"lfff",30150,1.8,4.0,-2.0)
+                && SendMessage(loc,"lfff",30150,1.0,5.5,-2.0)) Trace("free entry");
             SendMessage(player,"lsl",30373,"LockFightMode",true);
             SendMessage(player,"lsl",30373,"SetFightMode",true);
             if (!SendMessage(player,"ls",30373,"IsFightMode")) Trace("fight locked");
             SendMessage(player,"lsl",30373,"LockFightMode",false);
+            SendMessage(player,"lsl",30373,"SetFightMode",true);
+            if (!SendMessage(loc,"lfff",30150,2.05,4.0,-2.0)
+                && SendMessage(loc,"lfff",30150,2.1,4.0,-2.0)) Trace("fight entry");
+            SendMessage(player,"lsl",30373,"SetFightMode",false);
             SendMessage(player,"ls",30400,"None");
             SendMessage(player,"l",30401);
             SendMessage(player,"ls",30400,"Stay");
@@ -675,7 +682,10 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
             SendMessage(player,"ls",30350,"gesture");
             SendMessage(player,"ll",21011,1);
         }
-        void Unload() { DeleteClass(&player); }
+        void Unload() {
+            DeleteClass(&player);
+            if (SendMessage(loc,"lfff",30150,1.0,4.0,-2.0)) Trace("entry cleared");
+        }
         void CameraRequested() { SendMessage(camera,"lfffl",30512,6.0,7.0,8.0,1); }
         void CameraPosAng() { reportedX = GetEventData(); }
         float ReadCamera() { return reportedX; }
@@ -696,7 +706,13 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
     engine.frame(0)?;
     assert_eq!(
         *trace.borrow(),
-        ["spawned", "fight locked", "task restored"]
+        [
+            "spawned",
+            "free entry",
+            "fight locked",
+            "fight entry",
+            "task restored"
+        ]
     );
     let (eye, _) = engine
         .host
@@ -772,6 +788,10 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
         Some(storm_script::Value::Float(6.0))
     ));
     engine.emit_event("unload", &mut Message::new("", vec![])?)?;
+    assert_eq!(
+        trace.borrow().last().map(String::as_str),
+        Some("entry cleared")
+    );
     engine.frame(16)?;
     assert!(!models.live_ids()?.contains(&first.entity));
     assert!(!models.live_ids()?.contains(&saber.entity));

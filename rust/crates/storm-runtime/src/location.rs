@@ -1,6 +1,7 @@
 //! Location-owned MODELR instances, GM locators and character navigation data.
 use crate::{
     GameDirectory, NativeHost,
+    character::Characters,
     model::{DrawPart, Models},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -58,12 +59,17 @@ const MODELS_PATH: i32 = 30140;
 const TEXTURES_PATH: i32 = 30141;
 const LIGHT_PATH: i32 = 30142;
 const SHADOW_PATH: i32 = 30143;
+const CHECK_ENTRY: i32 = 30150;
 const PAUSE: i32 = 30151;
 const EXTENDED: i32 = 30155;
 const VIEW_STATE_BARS: i32 = 30156;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
-pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()> {
+pub(crate) fn register(
+    host: &mut NativeHost,
+    game: GameDirectory,
+    characters: Characters,
+) -> Result<()> {
     let models = host.models.clone();
     let collisions = LocationCollisions::default();
     let factory_collisions = collisions.clone();
@@ -73,6 +79,7 @@ pub(crate) fn register(host: &mut NativeHost, game: GameDirectory) -> Result<()>
         Ok(Box::new(Location {
             game: game.clone(),
             models: models.clone(),
+            characters: characters.clone(),
             children: Vec::new(),
             motions: BTreeMap::new(),
             grass: None,
@@ -104,6 +111,7 @@ struct Location {
     state: SharedLocation,
     game: GameDirectory,
     models: Option<Models>,
+    characters: Characters,
     children: Vec<EntityId>,
     motions: BTreeMap<u64, Motion>,
     grass: Option<EntityId>,
@@ -515,6 +523,16 @@ impl Entity for Location {
                     self.write_locators(context.store, root)?;
                 }
                 true
+            }
+            CHECK_ENTRY => {
+                let position = [message.float()?, message.float()?, message.float()?];
+                position.into_iter().all(f32::is_finite)
+                    && !self.characters.occupied(
+                        self.id,
+                        EntityId::INVALID,
+                        position,
+                        context.manager,
+                    )
             }
             PAUSE => {
                 self.state.borrow_mut().paused = message.long()? != 0;
