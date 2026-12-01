@@ -582,6 +582,13 @@ impl Actor {
         };
         let install = (|| -> Result<()> {
             models.set_asset(id, asset, Some(path))?;
+            if let Some(lights) = self
+                .navigation
+                .as_ref()
+                .and_then(|nav| nav.lights(self.location))
+            {
+                models.set_location_lights(id, lights)?;
+            }
             models.set_character_frame(id, model.frame())?;
             models.set_matrix(id, pose_matrix(self.pose))?;
             context.manager.add_to_layer(REALIZE, id, 20)?;

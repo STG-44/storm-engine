@@ -1,8 +1,15 @@
+struct PointLight {
+    position_range: vec4<f32>,
+    color_constant: vec4<f32>,
+    attenuation: vec4<f32>,
+}
 struct Camera {
     view_projection: mat4x4<f32>,
     inverse_view_projection: mat4x4<f32>,
     eye_time: vec4<f32>,
     light: vec4<f32>,
+    light_count: vec4<u32>,
+    point_lights: array<PointLight, 7>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 struct Object { matrix:mat4x4<f32>, damage:vec3<u32>, ambient:u32, uv_offset:vec4<f32>, }
@@ -108,19 +115,42 @@ fn shade(input:Output,texel:vec4<f32>,alpha:f32)->vec4<f32> {
     if alpha<=160.0/255.0 {discard;}
     return shade(input,texel,alpha);
 }
-fn lit_model_color(input: Output, color: vec3<f32>) -> vec3<f32> {
+fn model_normal(input: Output) -> vec3<f32> {
     // Some original models (including cannon_x.gm) contain only zero normals.
     let face_normal = cross(dpdx(input.world_position), dpdy(input.world_position));
     let candidate = select(face_normal, input.normal, dot(input.normal, input.normal) > 1e-8);
-    let normal = candidate * inverseSqrt(max(dot(candidate, candidate), 1e-12));
+    return candidate * inverseSqrt(max(dot(candidate, candidate), 1e-12));
+}
+
+fn model_point_light(input: Output, normal: vec3<f32>) -> vec3<f32> {
+    var result = vec3f(0.0);
+    for (var i = 0u; i < camera.light_count.x; i += 1u) {
+        let light = camera.point_lights[i];
+        let to_light = light.position_range.xyz - input.world_position;
+        let squared = dot(to_light, to_light);
+        let distance = sqrt(squared);
+        if distance > 0.0 && distance < light.position_range.w {
+            let cosine = max(0.0, dot(normal, to_light / distance));
+            let attenuation = light.color_constant.w + dot(light.attenuation.xy, vec2f(distance, squared));
+            if attenuation > 0.0 {
+                result += light.color_constant.rgb * (cosine / attenuation);
+            }
+        }
+    }
+    return result;
+}
+
+fn lit_model_color(input: Output, color: vec3<f32>) -> vec3<f32> {
+    let normal = model_normal(input);
+    let points = model_point_light(input, normal);
     if object.ambient != 0u {
         let rgb = vec3u(object.ambient >> 16u, object.ambient >> 8u, object.ambient) & vec3u(255u);
         let ambient = vec3f(rgb) / 255.0;
         let direct = 0.65 * abs(dot(normal, normalize(camera.light.xyz)));
-        return color * input.color.rgb * min(ambient + vec3f(direct), vec3f(1.0));
+        return color * input.color.rgb * saturate(ambient + vec3f(direct) + points);
     }
     let light = 0.35 + 0.65 * abs(dot(normal, normalize(camera.light.xyz)));
-    return color * input.color.rgb * light * vec3(1.02, 1.0, 0.96);
+    return color * input.color.rgb * (light * vec3(1.02, 1.0, 0.96) + points);
 }
 
 // The original fixed-function stages interpolate and multiply encoded
@@ -135,7 +165,8 @@ fn model_color(input: Output, base: vec3<f32>) -> vec3<f32> {
             let detail = textureSample(auxiliary_texture, mask_wrap, input.uv1).rgb;
             diffuse_input = saturate(2.0 * diffuse_input * detail);
         }
-        return decode_srgb(saturate(2.0 * diffuse_input * input.color.rgb));
+        let diffuse = input.color.rgb + model_point_light(input, model_normal(input));
+        return decode_srgb(saturate(2.0 * diffuse_input * diffuse));
     }
     return lit_model_color(input, base);
 }

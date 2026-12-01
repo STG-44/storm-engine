@@ -21,6 +21,7 @@ use storm_formats::{
 
 mod collision;
 mod eagle;
+pub(crate) mod lights;
 mod rats;
 pub(crate) mod walk;
 pub(crate) use collision::LocationCollisions;
@@ -32,11 +33,23 @@ type SharedLocation = Rc<RefCell<LocationState>>;
 struct LocationState {
     patch: Option<Rc<LocationPatch>>,
     groups: Vec<Group>,
+    lights: lights::LocationLights,
     paused: bool,
     draw_bars: bool,
 }
 
 impl LocationNavigation {
+    pub(crate) fn lights(&self, location: EntityId) -> Option<lights::LocationLights> {
+        Some(
+            self.0
+                .borrow()
+                .get(&location.raw())?
+                .borrow()
+                .lights
+                .clone(),
+        )
+    }
+
     pub(crate) fn patch(&self, location: EntityId) -> Option<Rc<LocationPatch>> {
         self.0.borrow().get(&location.raw())?.borrow().patch.clone()
     }
@@ -103,6 +116,7 @@ const GRASS_PATCH: i32 = 30123;
 const GROUP_RADIUS: i32 = 30125;
 const LOCATOR_RADIUS: i32 = 30126;
 const LOCATOR_EXISTS: i32 = 30127;
+const ADD_LIGHT: i32 = 30128;
 const UPDATE_LOCATORS: i32 = 30130;
 const MODELS_PATH: i32 = 30140;
 const TEXTURES_PATH: i32 = 30141;
@@ -126,6 +140,8 @@ pub(crate) fn register(
     let factory_navigation = navigation.clone();
     let factory_game = game.clone();
     let factory_characters = characters.clone();
+    let catalog = lights::Catalog::load(&game)?;
+    let random = host.random.clone();
     if host.entities.register_class("location", move || {
         Ok(Box::new(Location {
             game: factory_game.clone(),
@@ -140,10 +156,13 @@ pub(crate) fn register(
             model_path: String::new(),
             texture_path: String::new(),
             lighting: LocationLighting::default(),
+            catalog: catalog.clone(),
+            random: random.clone(),
             navigation: factory_navigation.clone(),
             state: Rc::new(RefCell::new(LocationState {
                 patch: None,
                 groups: Vec::new(),
+                lights: lights::LocationLights::default(),
                 paused: false,
                 draw_bars: true,
             })),
@@ -176,6 +195,8 @@ struct Location {
     model_path: String,
     texture_path: String,
     lighting: LocationLighting,
+    catalog: lights::Catalog,
+    random: Rc<RefCell<crate::random::Random>>,
 }
 
 #[derive(Default)]
@@ -228,6 +249,7 @@ impl Location {
         name: &str,
         technique: &str,
         level: u32,
+        dynamic_lights: bool,
     ) -> Result<(EntityId, Vec<Label>)> {
         let path = location_model_path(&self.model_path, name)?;
         let bytes = self
@@ -255,6 +277,9 @@ impl Location {
                 lighting.authored_diffuse = part == DrawPart::LocationWaterfall;
                 models.load_location_into(id, &path, &self.texture_path, &lighting)?;
                 models.set_location_part(id, part)?;
+                if dynamic_lights {
+                    models.set_location_lights(id, self.state.borrow().lights.clone())?;
+                }
             }
             context.manager.add_to_layer(1, id, level)?;
             for (layer, priority) in [(26, 10), (18, 10), (27, 100), (28, 100)] {
@@ -402,6 +427,7 @@ impl Entity for Location {
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
         self.characters.retire_location(self.id, context.manager);
         self.collisions.remove(self.id);
+        self.state.borrow().lights.clear();
         self.navigation.0.borrow_mut().remove(&self.id.raw());
         for id in self
             .children
@@ -416,7 +442,14 @@ impl Entity for Location {
     }
 
     fn process_stage_checked(&mut self, stage: Stage, delta: u32) -> Result<()> {
-        if stage != Stage::Execute || self.motions.is_empty() || delta == 0 {
+        if stage != Stage::Execute || delta == 0 {
+            return Ok(());
+        }
+        self.state
+            .borrow()
+            .lights
+            .advance(delta, &mut self.random.borrow_mut());
+        if self.motions.is_empty() {
             return Ok(());
         }
         let Some(models) = &self.models else {
@@ -461,11 +494,9 @@ impl Entity for Location {
                 let name = message.string()?.to_owned();
                 let technique = message.string()?.to_owned();
                 let level = message.long()? as u32;
-                if message.param_valid() {
-                    message.long()?;
-                }
+                let dynamic_lights = message.param_valid() && message.long()? == 1;
                 self.last = None;
-                match self.load_model(context, &name, &technique, level) {
+                match self.load_model(context, &name, &technique, level, dynamic_lights) {
                     Ok((id, labels)) => {
                         self.children.push(id);
                         self.last = Some(id);
@@ -586,6 +617,14 @@ impl Entity for Location {
                     .iter()
                     .any(|g| g.locators.iter().any(|l| l.name.eq_ignore_ascii_case(name)))
             }
+            ADD_LIGHT => {
+                let name = message.string()?.to_owned();
+                let position = [message.float()?, message.float()?, message.float()?];
+                self.state
+                    .borrow()
+                    .lights
+                    .add(&self.catalog, &name, position)?
+            }
             UPDATE_LOCATORS => {
                 if let Some(root) = context.attributes {
                     self.write_locators(context.store, root)?;
@@ -611,9 +650,12 @@ impl Entity for Location {
                 true
             }
             EXTENDED => {
-                match message.string()?.to_ascii_lowercase().as_str() {
-                    // There are no dynamic lights owned by this static scene slice.
-                    "delalllights" => false,
+                let command = message.string()?.to_ascii_lowercase();
+                match command.as_str() {
+                    "delalllights" => {
+                        self.state.borrow().lights.clear();
+                        false
+                    }
                     "addeagle" => {
                         let id = context.manager.create("LocEagle", context.store, None)?;
                         if id != EntityId::INVALID

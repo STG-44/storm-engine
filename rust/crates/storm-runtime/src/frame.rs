@@ -586,13 +586,24 @@ impl Engine {
         if let Some(animals) = &self.host.animals {
             animals.update_view(&self.host);
         }
+        let camera_position = self
+            .host
+            .authored_camera()
+            .and_then(|camera| camera.native_pose())
+            .map(|(position, _)| position);
         if let Some(grass) = &self.host.grass
-            && let Some((position, _)) = self
-                .host
-                .authored_camera()
-                .and_then(|camera| camera.native_pose())
+            && let Some(position) = camera_position
         {
             grass.set_camera(position);
+        }
+        if let Some(location) = self.host.entities.first_id("location")
+            && let Some(lights) = self
+                .host
+                .location_navigation
+                .as_ref()
+                .and_then(|navigation| navigation.lights(location))
+        {
+            lights.realize(camera_position.unwrap_or_default(), delta_ms);
         }
         let astronomy = self.host.entities.first_id("Astronomy");
         let mut astronomy_realized = false;

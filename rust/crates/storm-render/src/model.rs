@@ -489,6 +489,8 @@ impl OrbitCamera {
             inverse_view_projection: matrix.inverse().to_cols_array_2d(),
             eye_time: [eye.x, eye.y, eye.z, seconds],
             light: [-0.45, 0.8, 0.4, self.radius],
+            light_count: [0; 4],
+            point_lights: [GpuPointLight::default(); MAX_MODEL_POINT_LIGHTS],
         })
     }
 }
@@ -509,6 +511,24 @@ fn menu_triangle_hit(origin: Vec3, ray: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool
     u >= 0.0 && v >= 0.0 && u + v <= 1.0 && (0.0..=1.0).contains(&t)
 }
 
+pub const MAX_MODEL_POINT_LIGHTS: usize = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLight {
+    pub position: [f32; 3],
+    pub rgb: [f32; 3],
+    pub range: f32,
+    pub attenuation: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct GpuPointLight {
+    position_range: [f32; 4],
+    color_constant: [f32; 4],
+    attenuation: [f32; 4],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct CameraUniform {
@@ -516,6 +536,8 @@ struct CameraUniform {
     inverse_view_projection: [[f32; 4]; 4],
     eye_time: [f32; 4],
     light: [f32; 4],
+    light_count: [u32; 4],
+    point_lights: [GpuPointLight; MAX_MODEL_POINT_LIGHTS],
 }
 
 #[repr(C)]
@@ -628,6 +650,8 @@ pub struct ModelScene {
     ambient: u32,
     uv_offset: [f32; 4],
     waves: storm_sim::Waves,
+    point_light_count: u32,
+    point_lights: [GpuPointLight; MAX_MODEL_POINT_LIGHTS],
     rig: storm_sim::RigState,
     native_sail_geometry: bool,
     native_pose_math: bool,
@@ -1374,6 +1398,8 @@ impl ModelScene {
             character_frame: 0.0,
             ambient: 0,
             uv_offset: [0.0; 4],
+            point_light_count: 0,
+            point_lights: [GpuPointLight::default(); MAX_MODEL_POINT_LIGHTS],
             wave_buffer,
             sea_map_buffer,
             sea_uniform_buffer,
@@ -1425,6 +1451,24 @@ impl ModelScene {
     }
     pub fn set_ambient_light(&mut self, rgb: Option<[u8; 3]>) {
         self.ambient = rgb.map_or(0, |[r, g, b]| u32::from_be_bytes([255, r, g, b]));
+    }
+    pub fn set_point_lights(&mut self, lights: impl IntoIterator<Item = PointLight>) {
+        self.point_light_count = 0;
+        for (target, light) in self.point_lights.iter_mut().zip(
+            lights
+                .into_iter()
+                .filter(|light| light.range > 0.0 && light.rgb != [0.0; 3]),
+        ) {
+            let [x, y, z] = light.position;
+            let [r, g, b] = light.rgb;
+            let [constant, linear, quadratic] = light.attenuation;
+            *target = GpuPointLight {
+                position_range: [x, y, -z, light.range],
+                color_constant: [r, g, b, constant],
+                attenuation: [linear, quadratic, 0.0, 0.0],
+            };
+            self.point_light_count += 1;
+        }
     }
     pub fn set_uv_offset(&mut self, offset: [f32; 4]) {
         self.uv_offset = offset;
@@ -1986,7 +2030,9 @@ impl ModelScene {
         wind: SailWind,
     ) -> Result<()> {
         self.sync_particle_profiles(gpu)?;
-        let uniform = camera.uniform(width, height, seconds)?;
+        let mut uniform = camera.uniform(width, height, seconds)?;
+        uniform.light_count[0] = self.point_light_count;
+        uniform.point_lights = self.point_lights;
         let base = self.pose_matrix()?;
         let [eye_x, eye_y, eye_z, _] = uniform.eye_time;
         let camera_eye = Vec3::new(eye_x, eye_y, eye_z);

@@ -18,13 +18,7 @@ pub struct ShipLightPose<'a> {
     pub nodes: &'a BTreeMap<String, Matrix>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointLight {
-    pub position: [f32; 3],
-    pub rgb: [f32; 3],
-    pub range: f32,
-    pub attenuation: [f32; 3],
-}
+pub use storm_render::model::PointLight;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Corona {

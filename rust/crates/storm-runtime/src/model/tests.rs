@@ -2709,6 +2709,70 @@ fn native_location_blends_second_uv_shadow_with_col_on_the_gpu() -> Result<()> {
 }
 
 #[test]
+fn scripted_location_lights_fade_near_camera_and_clear_from_live_models() -> Result<()> {
+    let files = fixture()?;
+    let ini = files.0.join("RESOURCE/INI");
+    std::fs::create_dir_all(&ini)?;
+    std::fs::write(
+        ini.join("lights.ini"),
+        "[Candle]\nr = 1.0\ng = 0.0\nb = 0.0\nrange = 4.0\natt0 = 1.0\natt2 = 0.0\n",
+    )?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc;
+        #event_handler("clear", "ClearLights");
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"lssll",30100,"root_yard","DLightModel",10,1);
+            SendMessage(loc,"lssl",30100,"root_yard","",11);
+            for (int i=1; i<=8; i++) {
+                SendMessage(loc,"lsfff",30128,"candle",0.0,0.0,MakeFloat(i));
+            }
+            SendMessage(loc,"lsfff",30128,"unknown",0.0,0.0,0.0);
+        }
+        void ClearLights() { SendMessage(loc,"ls",30155,"DelAllLights"); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(16)?;
+    let draws = models.take_draws()?;
+    let [dynamic, static_model] = &draws[..] else {
+        anyhow::bail!("expected one model of each lighting mode")
+    };
+    assert!(static_model.point_lights.is_none());
+    let lights = dynamic.point_lights.as_deref().context("point lights")?;
+    assert_eq!(lights.len(), 8);
+    assert_eq!(lights[0].position, [0.0, 0.0, 1.0]);
+    assert_eq!(lights[0].range, 4.0);
+    assert_eq!(lights[0].attenuation, [1.0, 0.0, 0.0]);
+    assert!(
+        lights[..7]
+            .iter()
+            .all(|light| light.rgb == [4.0 / 255.0, 0.0, 0.0])
+    );
+    assert_eq!(lights[7].rgb, [0.0; 3]);
+
+    engine.frame(16)?;
+    let draws = models.take_draws()?;
+    assert_eq!(
+        draws[0].point_lights.as_deref().unwrap()[0].rgb[0],
+        8.0 / 255.0
+    );
+    engine.emit_event("clear", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    let draws = models.take_draws()?;
+    assert!(draws[0].point_lights.as_deref().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
 fn location_animate_models_preserve_local_rotation_and_reset_both_uv_stages() -> Result<()> {
     let files = fixture()?;
     let mut empty = [0; 72];

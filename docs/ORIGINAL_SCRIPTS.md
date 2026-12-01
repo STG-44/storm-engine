@@ -692,6 +692,15 @@ and leaves the background black. Metal captures from the original
 dialogue camera still show the guns and gunports after restoring culling,
 including with only `camp_deck.gm` drawn.
 
+The native location light message reads the named point-light definition in
+`RESOURCE/INI/lights.ini` and stores it at the world position supplied by
+the script. Fast and slow flicker and camera-relative intensity update on
+the original stages. The seven closest lights illuminate location models
+that opt into dynamic lighting. Character draws select lights relative
+to their own positions. `DelAllLights` and location teardown clear these
+sources. The daytime `My_Campus` introduction emitted no point lights in
+the replay. The original corona sprites and portable lamps remain pending.
+
 The original difficulty handlers step through rates 2, 4, 6, 8, and 10.
 Rate 4 is the default and the fallback for invalid saved values.
 At rate 10 the script locks incremental pistol reloading off and loot

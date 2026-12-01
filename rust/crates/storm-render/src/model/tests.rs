@@ -70,6 +70,85 @@ fn location_geometry_keeps_only_clockwise_faces() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native GPU or software Vulkan"]
+fn location_point_light_uses_native_position_normal_range_and_attenuation() -> Result<()> {
+    let mut asset = ModelAsset::sail_demo()?;
+    let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    texture.extend([255; 4]);
+    asset.textures[0] = storm_formats::texture::Texture::read(&texture)?;
+    asset.meshes = vec![assets::Mesh {
+        lighting: None,
+        ship_node: None,
+        dynamic: None,
+        vertices: [[-1.0, -1.0, 0.0], [0.0, 1.0, 0.0], [1.0, -1.0, 0.0]]
+            .map(|position| ModelVertex {
+                uv1: [0.5; 2],
+                position,
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5; 2],
+                color: [1.0; 4],
+            })
+            .into(),
+        indices: vec![0, 1, 2],
+        texture: 0,
+        sail: None,
+        rigging: None,
+    }];
+    let instance = crate::create_instance(wgpu::Backends::PRIMARY)?;
+    let gpu = pollster::block_on(Gpu::request(&instance, None))?;
+    let camera = OrbitCamera::from_native_view(
+        [0.0, 0.0, -4.0],
+        [0.0; 3],
+        [0.0, 1.0, 0.0],
+        1.3,
+        [0.1, 50.0],
+    )?;
+    let mut scene =
+        ModelScene::location_geometry(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, &asset)?;
+    scene.set_native_model_matrix(Some(Mat4::IDENTITY.to_cols_array()))?;
+    let mut capture = |light| -> Result<[u8; 4]> {
+        scene.set_point_lights(light);
+        let image = crate::render_offscreen_with(&gpu, 192, 108, 0.0, |encoder, target| {
+            scene.draw(
+                &gpu,
+                encoder,
+                target,
+                192,
+                108,
+                0.0,
+                &camera,
+                SailWind::default(),
+            )
+        })?;
+        let offset = (54 * 192 + 96) * 4;
+        Ok(image.rgba[offset..offset + 4].try_into()?)
+    };
+    let baseline = capture(None)?;
+    let blue = PointLight {
+        position: [0.0, 0.0, -2.0],
+        rgb: [0.0, 0.0, 0.45],
+        range: 5.0,
+        attenuation: [1.0, 0.0, 0.0],
+    };
+    let front = capture(Some(blue))?;
+    let dim = capture(Some(PointLight {
+        attenuation: [1.0, 0.0, 0.5],
+        ..blue
+    }))?;
+    let rear = capture(Some(PointLight {
+        position: [0.0, 0.0, 2.0],
+        ..blue
+    }))?;
+    let outside = capture(Some(PointLight { range: 1.0, ..blue }))?;
+    assert_eq!(&front[..2], &baseline[..2]);
+    assert!(front[2] > dim[2] && dim[2] > baseline[2]);
+    assert_eq!(rear, baseline);
+    assert_eq!(outside, baseline);
+    assert_eq!(capture(None)?, baseline);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native GPU or software Vulkan"]
 fn static_instances_render_each_placement_and_can_be_hidden() -> Result<()> {
     let mut asset = ModelAsset::sail_demo()?;
     asset.meshes = vec![assets::Mesh {

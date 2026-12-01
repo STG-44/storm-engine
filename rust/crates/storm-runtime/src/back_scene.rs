@@ -400,6 +400,7 @@ impl Entity for Actor {
                 asset: asset.clone(),
                 matrix,
                 ambient_light: None,
+                point_lights: None,
                 rig: None,
                 uv_offset: [0.0; 4],
                 instances: None,

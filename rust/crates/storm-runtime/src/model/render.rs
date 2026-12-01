@@ -185,6 +185,10 @@ impl ModelScenes {
             .collect::<BTreeMap<_, _>>();
         let mut scenes = Vec::new();
         let mut owners = Vec::new();
+        let camera_position = self
+            .camera()
+            .native_pose()
+            .map_or([0.0; 3], |(position, _)| position);
         for draw in draws {
             let mut scene = if let Some(scene) = replacements.remove(&draw_key(draw)) {
                 scene
@@ -199,6 +203,21 @@ impl ModelScenes {
                 scene.set_native_instances(gpu, matrices)?;
             }
             scene.set_ambient_light(draw.ambient_light);
+            let lights = draw.point_lights.as_deref().unwrap_or_default();
+            let [x, y, z] = [draw.matrix[12], draw.matrix[13], draw.matrix[14]];
+            let origin = if draw.part == DrawPart::Character {
+                [x, y, z]
+            } else {
+                camera_position
+            };
+            let nearest = crate::location::lights::nearest_lights(
+                lights
+                    .iter()
+                    .enumerate()
+                    .map(|(index, light)| (index, light.position)),
+                origin,
+            );
+            scene.set_point_lights(nearest.into_iter().map(|index| lights[index]));
             scene.set_uv_offset(draw.uv_offset);
             if let Some(frame) = draw.character_frame {
                 scene.set_character_frame(frame);
