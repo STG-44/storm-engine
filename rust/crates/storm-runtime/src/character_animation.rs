@@ -28,16 +28,19 @@ pub struct CharacterAnimation {
 #[derive(Clone, Copy)]
 pub(crate) struct Action {
     pub(crate) clip: Clip,
-    speed: f32,
-    repeat: bool,
+    pub(crate) speed: f32,
+    pub(crate) repeat: bool,
     reverse: bool,
 }
 
 impl Action {
     pub(crate) fn frame(self, seconds: f32, fps: f32, repeat_idle: bool) -> f32 {
+        self.frame_at(seconds * fps * self.speed, self.repeat || repeat_idle)
+    }
+
+    pub(crate) fn frame_at(self, advance: f32, repeat: bool) -> f32 {
         let span = (self.clip.last - self.clip.first) as f32;
-        let advance = seconds * fps * self.speed;
-        let position = if span > 0.0 && (self.repeat || repeat_idle) {
+        let position = if span > 0.0 && repeat {
             advance.rem_euclid(span)
         } else {
             advance.min(span)
@@ -56,6 +59,10 @@ impl CharacterAnimation {
     }
 
     pub(crate) fn action(&self, name: &str) -> Option<Action> {
+        self.action_with_loop_default(name, false)
+    }
+
+    pub(crate) fn action_with_loop_default(&self, name: &str, repeat: bool) -> Option<Action> {
         let clip = self.clip(name).ok()?;
         let field = |key| {
             ini_field(&self.descriptor, name, key)
@@ -68,8 +75,9 @@ impl CharacterAnimation {
         Some(Action {
             clip,
             speed,
-            repeat: field("loop")
-                .is_some_and(|text| text.eq_ignore_ascii_case("true") || text == "1"),
+            repeat: field("loop").map_or(repeat, |text| {
+                text.eq_ignore_ascii_case("true") || text == "1"
+            }),
             reverse: field("type").is_some_and(|text| text.eq_ignore_ascii_case("reverse")),
         })
     }

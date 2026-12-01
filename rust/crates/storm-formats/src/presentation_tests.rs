@@ -43,6 +43,8 @@ fn original_an_layout_rejects_truncation_cycles_bad_parents_and_nonfinite_values
     let mut bad = bytes;
     let n = bad.len();
     bad[n - 16..].fill(0);
+    assert_eq!(Animation::read(&bad).unwrap().rotations[8], [0.0; 4]);
+    bad[n - 4..].copy_from_slice(&0.1_f32.to_le_bytes());
     assert!(Animation::read(&bad).is_err());
     assert_eq!(
         Animation::read(&animation_bytes(&[-1, 2, 0]))

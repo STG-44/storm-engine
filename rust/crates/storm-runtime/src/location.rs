@@ -16,6 +16,8 @@ use storm_formats::{
 };
 
 mod collision;
+mod eagle;
+mod rats;
 pub(crate) mod walk;
 pub(crate) use collision::LocationCollisions;
 
@@ -76,14 +78,18 @@ pub(crate) fn register(
     let factory_collisions = collisions.clone();
     let navigation = LocationNavigation::default();
     let factory_navigation = navigation.clone();
+    let factory_game = game.clone();
+    let factory_characters = characters.clone();
     if host.entities.register_class("location", move || {
         Ok(Box::new(Location {
-            game: game.clone(),
+            game: factory_game.clone(),
             models: models.clone(),
-            characters: characters.clone(),
+            characters: factory_characters.clone(),
             children: Vec::new(),
             motions: BTreeMap::new(),
             grass: None,
+            rats: None,
+            eagle: None,
             last: None,
             groups: Vec::new(),
             model_path: String::new(),
@@ -99,6 +105,8 @@ pub(crate) fn register(
             collisions: factory_collisions.clone(),
         }))
     })? {
+        rats::register(host, game.clone(), &navigation, &collisions, characters)?;
+        eagle::register(host, game, &navigation)?;
         host.location_collisions = Some(collisions);
         host.location_navigation = Some(navigation);
     }
@@ -116,6 +124,8 @@ struct Location {
     children: Vec<EntityId>,
     motions: BTreeMap<u64, Motion>,
     grass: Option<EntityId>,
+    rats: Option<EntityId>,
+    eagle: Option<EntityId>,
     last: Option<EntityId>,
     groups: Vec<Group>,
     model_path: String,
@@ -343,7 +353,13 @@ impl Entity for Location {
         self.characters.retire_location(self.id, context.manager);
         self.collisions.remove(self.id);
         self.navigation.0.borrow_mut().remove(&self.id.raw());
-        for id in self.children.drain(..).chain(self.grass.take()) {
+        for id in self
+            .children
+            .drain(..)
+            .chain(self.grass.take())
+            .chain(self.rats.take())
+            .chain(self.eagle.take())
+        {
             context.manager.erase(id);
         }
         Ok(())
@@ -549,6 +565,32 @@ impl Entity for Location {
                 match message.string()?.to_ascii_lowercase().as_str() {
                     // There are no dynamic lights owned by this static scene slice.
                     "delalllights" => false,
+                    "addeagle" => {
+                        let id = context.manager.create("LocEagle", context.store, None)?;
+                        if id != EntityId::INVALID
+                            && let Some(old) = self.eagle.replace(id)
+                        {
+                            context.manager.erase(old);
+                        }
+                        true
+                    }
+                    "addrats" => {
+                        let mut count = Message::new("l", vec![Value::Long(message.long()?)])?;
+                        let id = context.manager.create("LocRats", context.store, None)?;
+                        let result = context.manager.send_message_with_attributes(
+                            id,
+                            &mut count,
+                            context.store,
+                        );
+                        if matches!(result, Ok(1)) {
+                            if let Some(old) = self.rats.replace(id) {
+                                context.manager.erase(old);
+                            }
+                        } else {
+                            context.manager.erase(id);
+                        }
+                        result? != 0
+                    }
                     "getpatchmiddlepos" => {
                         let outputs = [
                             message.script_variable()?,

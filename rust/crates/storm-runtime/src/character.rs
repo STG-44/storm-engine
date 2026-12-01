@@ -200,6 +200,15 @@ impl Characters {
         Some(self.0.rooms.borrow().get(&id.raw())?.ids().collect())
     }
 
+    pub(crate) fn player_position(&self, location: EntityId) -> Option<[f32; 3]> {
+        let rooms = self.0.rooms.borrow();
+        rooms.get(&location.raw())?.actors().find_map(|(_, actor)| {
+            let actor = actor.upgrade()?;
+            let actor = actor.try_borrow().ok()?;
+            actor.player.then_some(actor.pose.position)
+        })
+    }
+
     pub(crate) fn execute_substep(
         &self,
         location: EntityId,

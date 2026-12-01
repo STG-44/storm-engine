@@ -599,6 +599,16 @@ impl ModelAsset {
         texture_paths: &TexturePaths,
         skeleton: Arc<Skeleton>,
     ) -> Result<Self> {
+        Self::load_animated_geometry(path, game, "characters/", texture_paths, skeleton)
+    }
+
+    pub fn load_animated_geometry(
+        path: &Path,
+        game: &Path,
+        prefix: &str,
+        texture_paths: &TexturePaths,
+        skeleton: Arc<Skeleton>,
+    ) -> Result<Self> {
         let options = LoadOptions {
             game_dir: Some(game.to_owned()),
             crew: Some(0),
@@ -609,7 +619,7 @@ impl ModelAsset {
             &options,
             false,
             Some(NativeTextures {
-                prefix: "characters/".into(),
+                prefix: prefix.into(),
                 paths: texture_paths.clone(),
                 lighting: None,
             }),

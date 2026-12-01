@@ -1,7 +1,7 @@
 //! Original two-bone GM skinning and AN walk clips over original deck links.
 use super::ModelVertex;
 use anyhow::{Result, ensure};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use std::sync::Arc;
 use storm_formats::{
     animation::{Animation, Clip},
@@ -14,23 +14,49 @@ pub struct Skeleton {
     pub animation: Arc<Animation>,
     pub walk: Clip,
     inverse_bind: Vec<Mat4>,
+    native_rotations: Option<Vec<[f32; 4]>>,
 }
 impl Skeleton {
     pub fn new(animation: impl Into<Arc<Animation>>, walk: Clip) -> Self {
         let animation = animation.into();
+        // Zero keys are used in original assets such as Rat.an. The native
+        // unnormalized blend is required for these tracks.
+        let native_rotations = animation.rotations.contains(&[0.0; 4]).then(|| {
+            animation
+                .rotations
+                .iter()
+                .map(|key| key.map(quantize_rotation))
+                .collect::<Vec<_>>()
+        });
         let mut bind = vec![Mat4::IDENTITY; animation.parents.len()];
         for &i in &animation.order {
-            let local = Mat4::from_rotation_translation(
-                Quat::from_array(animation.rotations[i * animation.frames]).normalize(),
-                Vec3::from_array(animation.bind_positions[i]),
-            );
+            let first = i * animation.frames;
+            let position = Vec3::from_array(animation.bind_positions[i]);
+            let local = if let Some(keys) = &native_rotations {
+                raw_rotation(keys[first], position)
+            } else {
+                Mat4::from_rotation_translation(
+                    Quat::from_array(animation.rotations[first]).normalize(),
+                    position,
+                )
+            };
             bind[i] = animation.parents[i].map_or(local, |p| bind[p] * local);
         }
-        let inverse_bind = bind.into_iter().map(|m| m.inverse()).collect();
+        let inverse_bind = if native_rotations.is_some() {
+            bind.into_iter()
+                .map(|matrix| {
+                    let rotation = Mat3::from_mat4(matrix).transpose();
+                    Mat4::from_mat3_translation(rotation, -(rotation * matrix.w_axis.truncate()))
+                })
+                .collect()
+        } else {
+            bind.into_iter().map(|matrix| matrix.inverse()).collect()
+        };
         Self {
             animation,
             walk,
             inverse_bind,
+            native_rotations,
         }
     }
     fn palette(&self, seconds: f32) -> Vec<Mat4> {
@@ -53,14 +79,22 @@ impl Skeleton {
         let k = frame.fract();
         let mut result = vec![Mat4::IDENTITY; a.parents.len()];
         for &i in &a.order {
-            let q = |f| Quat::from_array(a.rotations[i * a.frames + f]).normalize();
+            let offset = i * a.frames;
             let position = if i == 0 {
                 Vec3::from_array(a.root_positions[first])
                     .lerp(Vec3::from_array(a.root_positions[next]), k)
             } else {
                 Vec3::from_array(a.bind_positions[i])
             };
-            let local = Mat4::from_rotation_translation(q(first).slerp(q(next), k), position);
+            let local = if let Some(keys) = &self.native_rotations {
+                raw_rotation(
+                    blend_rotation(keys[offset + first], keys[offset + next], k),
+                    position,
+                )
+            } else {
+                let q = |f| Quat::from_array(a.rotations[offset + f]).normalize();
+                Mat4::from_rotation_translation(q(first).slerp(q(next), k), position)
+            };
             result[i] = a.parents[i].map_or(local, |p| result[p] * local);
         }
         for (i, matrix) in result.iter_mut().enumerate() {
@@ -86,6 +120,64 @@ impl Skeleton {
             Some((world * mirror * bone * Mat4::from_cols_array(&matrix) * mirror).to_cols_array())
         })
     }
+}
+
+fn quantize_rotation(value: f32) -> f32 {
+    let angle = f64::from(value.clamp(-1.0, 1.0)).asin() / std::f64::consts::FRAC_PI_2;
+    let compressed = (angle as f32 * 32767.0).trunc();
+    (compressed * (1.0 / 32767.0) * std::f32::consts::FRAC_PI_2).sin()
+}
+
+fn blend_rotation(first: [f32; 4], next: [f32; 4], weight: f32) -> [f32; 4] {
+    let dot = first.iter().zip(next).map(|(a, b)| a * b).sum::<f32>();
+    let cosine = f64::from(dot.abs().min(1.0));
+    let weight = f64::from(weight);
+    let (a, b) = if 1.0 - cosine > 0.1 {
+        let angle = cosine.acos();
+        let scale = angle.sin().recip();
+        (
+            (angle * (1.0 - weight)).sin() * scale,
+            (angle * weight).sin() * scale,
+        )
+    } else {
+        (1.0 - weight, weight)
+    };
+    let a = if dot < 0.0 { -a } else { a };
+    std::array::from_fn(|i| (f64::from(first[i]) * a + f64::from(next[i]) * b) as f32)
+}
+
+fn raw_rotation([x, y, z, w]: [f32; 4], position: Vec3) -> Mat4 {
+    // Quaternion::GetMatrix operates on raw components without normalizing.
+    let (xx, xy, xz) = (x * x * 2.0, x * y * 2.0, x * z * 2.0);
+    let (yy, yz, zz) = (y * y * 2.0, y * z * 2.0, z * z * 2.0);
+    let (wx, wy, wz) = (w * x * 2.0, w * y * 2.0, w * z * 2.0);
+    Mat4::from_cols(
+        Vec3::new(1.0 - (yy + zz), xy + wz, xz - wy).extend(0.0),
+        Vec3::new(xy - wz, 1.0 - (xx + zz), yz + wx).extend(0.0),
+        Vec3::new(xz + wy, yz - wx, 1.0 - (xx + yy)).extend(0.0),
+        position.extend(1.0),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn zero_ani_keys_use_the_native_raw_quaternion_transform() {
+    let skeleton = Skeleton::new(
+        Animation {
+            frames: 2,
+            fps: 15.0,
+            parents: vec![None],
+            bind_positions: vec![[0.0; 3]],
+            root_positions: vec![[0.0; 3]; 2],
+            rotations: vec![[0.0; 4], [0.0, 0.0, 1.0, 0.0]],
+            order: vec![0],
+        },
+        Clip { first: 0, last: 1 },
+    );
+    let x = |frame| skeleton.frame_palette(frame)[0].transform_vector3(Vec3::X);
+    assert_eq!(x(0.0), Vec3::X);
+    assert!(x(0.5).length() < 1e-6);
+    assert!((x(1.0) + Vec3::X).length() < 1e-6);
 }
 
 /// Authored two-bone character vertices in GM space, without a crew patrol.

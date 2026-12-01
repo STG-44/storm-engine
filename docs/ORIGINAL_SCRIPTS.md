@@ -622,9 +622,8 @@ rotation, and their two texture stages scroll independently. The fountain
 uses the first stage for color and multiplies both stages' alpha.
 The town's citizen generator checks spawn positions against live characters
 in that location. The native query uses the original vertical threshold
-and the normal or combat radius. One unchanged replay reached the location's
-`AddRats` command, which remains pending. With more original NPC assets
-available, the replay completed the fade at the Saint-Pierre quay, drew
+and the normal or combat radius. With more original NPC assets available,
+the replay completed the fade at the Saint-Pierre quay, drew
 the player camera and land HUD, and advanced through frame 260.
 The original W binding then moved Charles 1.85 units along the quay
 while the run animation and follow camera updated. He returned to a
@@ -640,6 +639,21 @@ access `RealShips[1000]` in a table of 900 entries. The VM reported the
 source location and the caller continued loading the town. With optional
 ambient spawns disabled by the test's random draws, the town rendered after
 the fade and the original guide tour again reached `guide_4`.
+
+`AddRats` and `AddEagle` create location-owned native entities and
+load their original animated GM models, ANI actions and Animals textures.
+Rats spawn on walk-patch triangle centroids, use the original route table,
+sample the floor under their front and back, and play the panic-run action
+near the player. The original `Rat.an` contains zero quaternion keys.
+The AN reader retains them and the renderer uses the native component
+quantization, unnormalized interpolation and bind transpose for those
+animations. The eagle circles 30 units above the walk-patch center
+with the original turn and height changes and looping flight action.
+Location teardown retires their models. In the macOS replay with calm
+wind and selected random draws, the original Saint-Pierre loader
+spawned one eagle and three rats, their movement and animation advanced,
+and the original guide tour reached `guide_4`. Lizards and crabs remain
+pending.
 
 The native grass entity reads the original packed GRS minimap and
 blade records, including the four density levels. It uses the

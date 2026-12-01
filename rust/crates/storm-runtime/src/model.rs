@@ -297,17 +297,24 @@ impl Models {
         name: &str,
         skeleton: Arc<Skeleton>,
     ) -> Result<(PathBuf, Rc<ModelAsset>)> {
-        let path = self
-            .0
-            .game
-            .resolve(&format!("RESOURCE/MODELS/Characters/{name}.gm"))?;
+        self.load_animated_geometry(&format!("Characters/{name}"), "characters/", skeleton)
+    }
+
+    pub(crate) fn load_animated_geometry(
+        &self,
+        name: &str,
+        prefix: &str,
+        skeleton: Arc<Skeleton>,
+    ) -> Result<(PathBuf, Rc<ModelAsset>)> {
+        let path = self.0.game.resolve(&format!("RESOURCE/MODELS/{name}.gm"))?;
         let paths = self
             .0
             .texture_paths
             .try_borrow()
             .context("reentrant renderer texture paths")?;
-        let asset = ModelAsset::load_character(&path, self.0.game.root(), &paths, skeleton)
-            .with_context(|| format!("load character model {name}"))?;
+        let asset =
+            ModelAsset::load_animated_geometry(&path, self.0.game.root(), prefix, &paths, skeleton)
+                .with_context(|| format!("load animated model {name}"))?;
         Ok((path, Rc::new(asset)))
     }
 

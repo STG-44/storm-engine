@@ -7,7 +7,7 @@ pub struct Animation {
     pub parents: Vec<Option<usize>>,
     pub bind_positions: Vec<[f32; 3]>,
     pub root_positions: Vec<[f32; 3]>,
-    /// Bone-major, then frame-major quaternion XYZW records.
+    /// Bone-major, then frame-major quaternion XYZW records, including zero keys.
     pub rotations: Vec<[f32; 4]>,
     pub order: Vec<usize>,
 }
@@ -69,7 +69,8 @@ impl Animation {
         for r in bytes[offset..].chunks_exact(16) {
             let q: [f32; 4] = std::array::from_fn(|j| f32::from_bits(word(r, j)));
             let length = q.iter().map(|v| v * v).sum::<f32>();
-            if q.iter().any(|v| !v.is_finite()) || !(0.5..=2.0).contains(&length) {
+            if q.iter().any(|v| !v.is_finite()) || (q != [0.0; 4] && !(0.5..=2.0).contains(&length))
+            {
                 return Err(FormatError("invalid AN quaternion"));
             }
             rotations.push(q);

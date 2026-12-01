@@ -574,6 +574,210 @@ fn quay_fixture() -> Result<Files> {
     Ok(files)
 }
 
+fn animated_animal_fixture(resource: &std::path::Path, model: &str, actions: &str) -> Result<()> {
+    std::fs::create_dir_all(resource.join("MODELS/Animals"))?;
+    std::fs::create_dir_all(resource.join("Textures/Animals"))?;
+    std::fs::copy(
+        resource.join("MODELS/Characters/Hero.gm"),
+        resource.join(format!("MODELS/Animals/{model}.gm")),
+    )?;
+    for entry in std::fs::read_dir(resource.join("Textures/Characters"))? {
+        let entry = entry?;
+        std::fs::copy(
+            entry.path(),
+            resource.join("Textures/Animals").join(entry.file_name()),
+        )?;
+    }
+    std::fs::write(
+        resource.join(format!("animation/{model}.ani")),
+        format!("animation=hero.an\n{actions}"),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn location_rats_animate_on_the_patch_and_leave_with_the_location() -> Result<()> {
+    let files = quay_fixture()?;
+    animated_animal_fixture(
+        &files.0.join("RESOURCE"),
+        "Rat",
+        r#"
+        [idle_stand]
+        start_time=0
+        end_time=1
+        loop=false
+        [idle]
+        start_time=0
+        end_time=1
+        [eat]
+        start_time=0
+        end_time=1
+        [run]
+        start_time=1
+        end_time=2
+        [panic_run]
+        start_time=2
+        end_time=3
+        "#,
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player;
+        #event_handler("crowd", "Crowd");
+        #event_handler("leave", "Leave");
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"ls",30120,"quay");
+            SendMessage(loc,"lsl",30155,"AddRats",0);
+            CreateEntity(&player,"Player");
+            SendMessage(player,"lss",30200,"hero","hero");
+            SendMessage(player,"lffff",30211,7.0,0.0,9.0,0.0);
+        }
+        void Crowd() { SendMessage(loc,"lsl",30155,"AddRats",48); }
+        void Leave() { DeleteClass(&loc); }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::with_random_seed(2026)?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let pack = engine
+        .host
+        .entities
+        .first_id("LocRats")
+        .context("missing LocRats")?;
+    let player = engine
+        .host
+        .entities
+        .first_id("Player")
+        .context("missing player")?;
+    let player_model = engine
+        .host
+        .characters
+        .as_ref()
+        .and_then(|characters| characters.view(player))
+        .context("missing player view")?
+        .model;
+    let rat_draws = || -> Result<Vec<_>> {
+        Ok(models
+            .draws()?
+            .into_iter()
+            .filter(|draw| draw.entity != player_model)
+            .collect())
+    };
+    let [rat] = &rat_draws()?[..] else {
+        anyhow::bail!("the minimum count must produce one rat");
+    };
+    let rat_id = rat.entity;
+    let [x, y, z] = rat.matrix[12..15].try_into()?;
+    assert!((0.05..0.051).contains(&y));
+    assert_eq!(rat.character_frame, Some(0.0));
+    let mut place = Message::new(
+        "lffff",
+        vec![
+            Field::Long(30211),
+            Field::Float(x),
+            Field::Float(0.0),
+            Field::Float(z),
+            Field::Float(0.0),
+        ],
+    )?;
+    Host::world(&engine.host)
+        .update(|attrs| engine.host.send_message(player, &mut place, attrs))?;
+    let mut panic_run = false;
+    let mut changed_position = false;
+    for _ in 0..30 {
+        engine.frame(50)?;
+        let rat = models
+            .loaded(rat_id)?
+            .context("rat model retired while active")?;
+        panic_run |= rat
+            .character_frame
+            .is_some_and(|frame| (2.0..3.0).contains(&frame));
+        changed_position |= (rat.matrix[12] - x).hypot(rat.matrix[14] - z) > 0.1;
+    }
+    assert!(panic_run && changed_position);
+
+    engine.emit_event("crowd", &mut Message::new("", vec![])?)?;
+    engine.frame(0)?;
+    assert!(!engine.host.entities.is_valid(pack));
+    assert!(!models.live_ids()?.contains(&rat_id));
+    // The completed frame may retain a draw queued before deferred teardown.
+    engine.frame(0)?;
+    let draws = rat_draws()?;
+    assert_eq!(draws.len(), 32);
+    assert!(
+        draws
+            .iter()
+            .all(|rat| Rc::ptr_eq(&rat.asset, &draws[0].asset))
+    );
+    let replacement = engine
+        .host
+        .entities
+        .first_id("LocRats")
+        .context("missing replacement")?;
+    engine.emit_event("leave", &mut Message::new("", vec![])?)?;
+    engine.frame(0)?;
+    assert!(!engine.host.entities.is_valid(replacement));
+    assert!(models.live_ids()?.is_empty());
+    engine.frame(0)?;
+    assert!(models.draws()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn location_eagle_flies_around_the_authored_patch_center() -> Result<()> {
+    let files = quay_fixture()?;
+    animated_animal_fixture(
+        &files.0.join("RESOURCE"),
+        "Eagle",
+        "[flight]\nstart_time=0\nend_time=3\n",
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc;
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"ls",30120,"quay");
+            SendMessage(loc,"ls",30155,"AddEagle");
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::with_random_seed(2026)?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    assert_eq!(engine.host.entities.ids("LocEagle").len(), 1);
+    let initial = models.draws()?.pop().context("missing eagle draw")?;
+    let [x, y, z]: [f32; 3] = initial.matrix[12..15].try_into()?;
+    assert!(((x - 4.0).hypot(z - 5.0) - 20.0).abs() < 0.001);
+    assert_eq!(y, 30.0);
+    assert_eq!(initial.character_frame, Some(0.0));
+    engine.frame(50)?;
+    let active = models.draws()?.pop().context("missing flying eagle")?;
+    assert_eq!(active.entity, initial.entity);
+    assert_eq!(active.character_frame, Some(0.5));
+    assert!((active.matrix[12] - x).hypot(active.matrix[14] - z) > 0.01);
+    let location = engine
+        .host
+        .entities
+        .first_id("location")
+        .context("missing location")?;
+    engine.host.entities.erase(location);
+    engine.frame(0)?;
+    assert!(engine.host.entities.ids("LocEagle").is_empty());
+    assert!(models.live_ids()?.is_empty());
+    Ok(())
+}
+
 #[test]
 fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Result<()> {
     let files = quay_fixture()?;
