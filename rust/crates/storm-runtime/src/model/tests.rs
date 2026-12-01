@@ -779,6 +779,144 @@ fn location_eagle_flies_around_the_authored_patch_center() -> Result<()> {
 }
 
 #[test]
+fn location_detectors_deliver_native_entry_dwell_and_exit_messages() -> Result<()> {
+    let files = quay_fixture()?;
+    let mut empty = [0; 72];
+    empty[..4].copy_from_slice(b"50.1");
+    std::fs::write(
+        files.0.join("RESOURCE/MODELS/doors.gm"),
+        with_labels(
+            &empty,
+            &[
+                ("Reload", "a", [2.0, 0.0, 2.0]),
+                ("Reload", "b", [3.0, 0.0, 2.0]),
+                ("Reload", "upper_floor", [1.5, 2.0, 2.0]),
+            ],
+        ),
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player;
+        #event_handler("Location_CharacterEntryToLocator", "Enter");
+        #event_handler("Location_CharacterInLocator", "Stay");
+        #event_handler("Location_CharacterExitFromLocator", "Exit");
+        #event_handler("Control Activation", "Action");
+        #event_handler("approach", "Approach");
+        #event_handler("switch", "MoveToOther");
+        #event_handler("leave", "Leave");
+        #event_handler("remove", "Remove");
+        string active;
+        void Main() {
+            CreateEntity(&loc,"location");
+            loc.name = "Quay";
+            SendMessage(loc,"lssl",30100,"doors","",10);
+            SendMessage(loc,"lsf",30125,"reload",1.0);
+            SendMessage(loc,"ls",30120,"quay");
+            CreateEntity(&player,"Player");
+            player.name = "Charles";
+            SendMessage(player,"lss",30200,"hero","hero");
+            SendMessage(player,"lffff",30211,1.0,0.0,2.0,0.0);
+            SendMessage(player,"ls",30220,"RELOAD");
+            MapControl(CreateControl("ChrAction"),1);
+        }
+        void Approach() { SendMessage(player,"lffff",30211,1.5,0.0,2.0,0.0); }
+        void MoveToOther() { SendMessage(player,"lffff",30211,3.0,0.0,2.0,0.0); }
+        void Leave() { SendMessage(player,"lffff",30211,6.0,0.0,2.0,0.0); }
+        void Remove() { SendMessage(player,"ls",30221,"reload"); Trace("returned"); }
+        void Enter() {
+            aref site = GetEventData();
+            aref actor = GetEventData();
+            string group = GetEventData();
+            active = GetEventData();
+            float distance = GetEventData();
+            float expected = 0.0;
+            if (active == "a") expected = 0.25;
+            if (distance == expected) {
+                Trace("enter " + site.name + " " + actor.name + " " + group + " " + active);
+            }
+        }
+        void Stay() {
+            aref site = GetEventData();
+            aref actor = GetEventData();
+            string group = GetEventData();
+            string door = GetEventData();
+            float distance = GetEventData();
+            float time = GetEventData();
+            if (time > 1.0 && distance == 0.25) Trace("stay " + door);
+        }
+        void Exit() {
+            aref site = GetEventData();
+            aref actor = GetEventData();
+            string group = GetEventData();
+            string door = GetEventData();
+            float timeOrDistance = GetEventData();
+            if (door == "a" && timeOrDistance == 0.0) {
+                float time = GetEventData();
+                if (time > 1.0) Trace("switch dwell");
+            }
+            Trace("exit " + door);
+            active = "";
+        }
+        void Action() {
+            string key = GetEventData();
+            if (key == "ChrAction" && active != "") Trace("action " + active);
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    Models::register(&mut host, game.clone())?;
+    let traces = Rc::new(RefCell::new(Vec::new()));
+    let recorded = traces.clone();
+    host.set_trace_sink(move |line| {
+        recorded.borrow_mut().push(line.to_owned());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    let mut no_args = Message::new("", vec![])?;
+    engine.frame(0)?;
+    assert!(traces.borrow().is_empty(), "strict horizontal boundary");
+    engine.emit_event("approach", &mut no_args)?;
+    for _ in 0..14 {
+        engine.frame(100)?;
+    }
+    engine.emit_event("switch", &mut no_args)?;
+    engine.control_input(crate::ControlInput::Button {
+        code: 1,
+        pressed: true,
+    });
+    engine.frame(100)?;
+    engine.emit_event("leave", &mut no_args)?;
+    engine.control_input(crate::ControlInput::Button {
+        code: 1,
+        pressed: false,
+    });
+    engine.frame(100)?;
+    engine.emit_event("switch", &mut no_args)?;
+    engine.frame(100)?;
+    engine.emit_event("remove", &mut no_args)?;
+    engine.frame(100)?;
+    assert_eq!(
+        &*traces.borrow(),
+        &[
+            "enter Quay Charles Reload a",
+            "stay a",
+            "switch dwell",
+            "exit a",
+            "enter Quay Charles Reload b",
+            "action b",
+            "exit b",
+            "enter Quay Charles Reload b",
+            "exit b",
+            "returned",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Result<()> {
     let files = quay_fixture()?;
     std::fs::write(

@@ -1,4 +1,5 @@
 //! Native location character ownership, animated models, and spawn messages.
+mod detector;
 mod equipment;
 mod movement;
 mod proximity;
@@ -12,18 +13,19 @@ use crate::{
     model::{IDENTITY, Models},
 };
 use anyhow::{Context, Result, bail};
+use detector::Detector;
 use equipment::{Equipment, GUN, Socket, weapon_sockets};
 use glam::Vec3;
 use movement::{Guidance, Input, Motion, Motor};
 use std::{
     cell::{Cell, Ref, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     f32::consts::TAU,
     rc::{Rc, Weak},
 };
 use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityManager,
-    EntityMessage, Message, ScriptScalar, Stage,
+    EntityMessage, Message, ScriptScalar, Stage, Value,
 };
 use storm_formats::{geometry::Geometry, location_patch::LocationPatch};
 
@@ -112,6 +114,7 @@ struct CharacterState {
     roster: RefCell<BTreeMap<u64, CharacterView>>,
     rooms: RefCell<BTreeMap<u64, supervisor::Supervisor>>,
     input: Cell<Input>,
+    detector_exits: RefCell<BTreeMap<u64, VecDeque<Message>>>,
 }
 
 #[derive(Clone, Default)]
@@ -215,7 +218,7 @@ impl Characters {
         patch: Option<&Rc<LocationPatch>>,
         delta: u32,
         manager: &EntityManager,
-    ) -> Result<Vec<(EntityId, CharacterNotice)>> {
+    ) -> Result<Vec<CharacterEvent>> {
         let actors = {
             let rooms = self.0.rooms.borrow();
             let Some(room) = rooms.get(&location.raw()) else {
@@ -235,7 +238,7 @@ impl Characters {
                 .try_borrow_mut()?
                 .prepare_move(patch, controls, elapsed, manager);
             if let Some(notice) = notice {
-                notices.push((id, notice));
+                notices.push(notice.with_actor(id)?);
             }
             steps.push((id, actor, motion));
         }
@@ -245,15 +248,31 @@ impl Characters {
                 .filter_map(|(_, _, motion)| motion.as_mut().map(|motion| &mut motion.body)),
         );
         for (id, actor, motion) in steps {
-            if let Some(notice) =
-                actor
-                    .try_borrow_mut()?
-                    .finish_move(patch.map(Rc::as_ref), motion, delta)?
-            {
-                notices.push((id, notice));
+            let mut actor = actor.try_borrow_mut()?;
+            if let Some(notice) = actor.finish_move(patch.map(Rc::as_ref), motion, delta)? {
+                notices.push(notice.with_actor(id)?);
             }
+            actor.check_detectors(elapsed, &mut notices)?;
         }
         Ok(notices)
+    }
+
+    pub(crate) fn has_detector_exit(&self, actor: EntityId) -> bool {
+        self.0.detector_exits.borrow().contains_key(&actor.raw())
+    }
+
+    pub(crate) fn take_detector_exit(&self, actor: EntityId) -> Option<(&'static str, Message)> {
+        let mut exits = self.0.detector_exits.borrow_mut();
+        let queue = exits.get_mut(&actor.raw())?;
+        let message = queue.pop_front()?;
+        if queue.is_empty() {
+            exits.remove(&actor.raw());
+        }
+        Some((detector::EXIT, message))
+    }
+
+    pub(crate) fn clear_detector_exits(&self, actor: EntityId) {
+        self.0.detector_exits.borrow_mut().remove(&actor.raw());
     }
 
     pub(crate) fn begin_updates(&self, location: EntityId, elapsed: f32) {
@@ -333,7 +352,7 @@ struct Actor {
     pose: Pose,
     published: bool,
     angles: Vec<f32>,
-    detectors: Vec<String>,
+    detectors: Vec<Detector>,
     male: bool,
     fight_level: f32,
     task: Task,
@@ -383,9 +402,28 @@ struct Travel {
     running: bool,
 }
 
-pub(crate) struct CharacterNotice {
-    pub task: &'static str,
-    pub event: &'static str,
+struct CharacterNotice {
+    task: &'static str,
+    event: &'static str,
+}
+
+pub(crate) struct CharacterEvent {
+    pub(crate) actor: EntityId,
+    pub(crate) name: &'static str,
+    pub(crate) message: Message,
+}
+
+impl CharacterNotice {
+    fn with_actor(self, actor: EntityId) -> Result<CharacterEvent> {
+        Ok(CharacterEvent {
+            actor,
+            name: self.event,
+            message: Message::new(
+                "si",
+                vec![Value::String(self.task.into()), Value::Entity(actor)],
+            )?,
+        })
+    }
 }
 
 impl Actor {
@@ -727,6 +765,7 @@ impl Actor {
     }
 
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
+        self.characters.clear_detector_exits(self.id);
         if let Some(model) = self.model.take() {
             context.manager.erase(model.id);
         }
@@ -929,6 +968,25 @@ impl Actor {
         Ok(notice)
     }
 
+    fn check_detectors(&mut self, elapsed: f32, notices: &mut Vec<CharacterEvent>) -> Result<()> {
+        let Some(navigation) = self.navigation.as_ref().filter(|_| self.published) else {
+            return Ok(());
+        };
+        for detector in &mut self.detectors {
+            let hit =
+                navigation.nearest_locator(self.location, &detector.group, self.pose.position);
+            for notice in detector.check(hit, elapsed).into_iter().flatten() {
+                let (name, message) = notice.message(self.location, self.id)?;
+                notices.push(CharacterEvent {
+                    actor: self.id,
+                    name,
+                    message,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn message(&mut self, message: &mut Message, context: &mut EntityMessage<'_>) -> Result<u64> {
         if message.format().starts_with('s') {
             return Ok(u64::from(crate::sound::play_character_sound(
@@ -1016,13 +1074,18 @@ impl Actor {
                     || self
                         .detectors
                         .iter()
-                        .any(|name| name.eq_ignore_ascii_case(group))
-                    || self.locator_group(context, group).is_none()
+                        .any(|detector| detector.group.eq_ignore_ascii_case(group))
                 {
                     false
-                } else {
-                    self.detectors.push(group.into());
+                } else if let Some(group) = self
+                    .navigation
+                    .as_ref()
+                    .and_then(|navigation| navigation.detector_group(self.location, group))
+                {
+                    self.detectors.push(Detector::new(group));
                     true
+                } else {
+                    false
                 }
             }
             DEL_DETECTOR => {
@@ -1030,9 +1093,19 @@ impl Actor {
                 if let Some(index) = self
                     .detectors
                     .iter()
-                    .position(|name| name.eq_ignore_ascii_case(group))
+                    .position(|detector| detector.group.eq_ignore_ascii_case(group))
                 {
-                    self.detectors.swap_remove(index);
+                    let mut detector = self.detectors.swap_remove(index);
+                    if let Some(notice) = detector.exit(None, 0.0) {
+                        let (_, payload) = notice.message(self.location, self.id)?;
+                        self.characters
+                            .0
+                            .detector_exits
+                            .borrow_mut()
+                            .entry(self.id.raw())
+                            .or_default()
+                            .push_back(payload);
+                    }
                     true
                 } else {
                     false

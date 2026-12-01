@@ -5,7 +5,11 @@ use crate::{
     model::{DrawPart, Models},
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{RefCell, RefMut},
+    collections::BTreeMap,
+    rc::Rc,
+};
 use storm_core::{
     AttributeId, AttributeStore, Entity, EntityDestroy, EntityId, EntityInit, EntityMessage,
     LayerType, Message, ScriptScalar, Stage, Value,
@@ -27,6 +31,7 @@ pub(crate) struct LocationNavigation(Rc<RefCell<BTreeMap<u64, SharedLocation>>>)
 type SharedLocation = Rc<RefCell<LocationState>>;
 struct LocationState {
     patch: Option<Rc<LocationPatch>>,
+    groups: Vec<Group>,
     paused: bool,
     draw_bars: bool,
 }
@@ -41,6 +46,47 @@ impl LocationNavigation {
             .borrow()
             .get(&location.raw())
             .is_some_and(|scene| scene.borrow().paused)
+    }
+
+    pub(crate) fn detector_group(&self, location: EntityId, name: &str) -> Option<Rc<str>> {
+        self.0
+            .borrow()
+            .get(&location.raw())?
+            .borrow()
+            .groups
+            .iter()
+            .find(|group| group.name.eq_ignore_ascii_case(name))
+            .map(|group| group.name.clone())
+    }
+
+    pub(crate) fn nearest_locator(
+        &self,
+        location: EntityId,
+        name: &str,
+        [x, y, z]: [f32; 3],
+    ) -> Option<(Rc<str>, f32)> {
+        let locations = self.0.borrow();
+        let state = locations.get(&location.raw())?.borrow();
+        let group = state
+            .groups
+            .iter()
+            .find(|group| group.name.as_ref() == name)?;
+        group
+            .locators
+            .iter()
+            .filter_map(|locator| {
+                let radius = locator.radius.unwrap_or(group.radius);
+                let [dx, dy, dz] = [
+                    locator.matrix[12] - x,
+                    locator.matrix[13] - y,
+                    locator.matrix[14] - z,
+                ];
+                let distance = dx * dx + dz * dz;
+                (radius > 0.0 && dy.abs() <= radius && distance < radius * radius)
+                    .then_some((locator, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(locator, distance)| (locator.name.clone(), distance))
     }
 }
 
@@ -91,13 +137,13 @@ pub(crate) fn register(
             rats: None,
             eagle: None,
             last: None,
-            groups: Vec::new(),
             model_path: String::new(),
             texture_path: String::new(),
             lighting: LocationLighting::default(),
             navigation: factory_navigation.clone(),
             state: Rc::new(RefCell::new(LocationState {
                 patch: None,
+                groups: Vec::new(),
                 paused: false,
                 draw_bars: true,
             })),
@@ -127,7 +173,6 @@ struct Location {
     rats: Option<EntityId>,
     eagle: Option<EntityId>,
     last: Option<EntityId>,
-    groups: Vec<Group>,
     model_path: String,
     texture_path: String,
     lighting: LocationLighting,
@@ -159,13 +204,13 @@ impl Slide {
 }
 
 struct Group {
-    name: String,
+    name: Rc<str>,
     radius: f32,
     locators: Vec<Locator>,
 }
 
 struct Locator {
-    name: String,
+    name: Rc<str>,
     matrix: [f32; 16],
     radius: Option<f32>,
 }
@@ -184,7 +229,7 @@ impl Location {
         technique: &str,
         level: u32,
     ) -> Result<(EntityId, Vec<Label>)> {
-        let path = format!("{}{name}", self.model_path);
+        let path = location_model_path(&self.model_path, name)?;
         let bytes = self
             .game
             .read(&format!("RESOURCE/models/{path}.gm"), MAX_BYTES)?;
@@ -272,23 +317,24 @@ impl Location {
     }
 
     fn add_labels(&mut self, labels: Vec<Label>) {
+        let mut state = self.state.borrow_mut();
         for label in labels {
             if label.group.is_empty() || label.name.is_empty() {
                 continue;
             }
-            let group = if let Some(index) = self
+            let group = if let Some(index) = state
                 .groups
                 .iter()
                 .position(|g| g.name.eq_ignore_ascii_case(&label.group))
             {
-                &mut self.groups[index]
+                &mut state.groups[index]
             } else {
-                self.groups.push(Group {
-                    name: label.group,
+                state.groups.push(Group {
+                    name: label.group.into(),
                     radius: 0.0,
                     locators: Vec::new(),
                 });
-                self.groups.last_mut().expect("group added")
+                state.groups.last_mut().expect("group added")
             };
             if let Some(locator) = group
                 .locators
@@ -298,7 +344,7 @@ impl Location {
                 locator.matrix = label.matrix;
             } else {
                 group.locators.push(Locator {
-                    name: label.name,
+                    name: label.name.into(),
                     matrix: label.matrix,
                     radius: None,
                 });
@@ -311,7 +357,7 @@ impl Location {
             store.delete_class(root, previous)?;
         }
         let root = store.create_path(root, "locators")?;
-        for group in &self.groups {
+        for group in &self.state.borrow().groups {
             let group_node = literal_child(store, root, &group.name)?;
             for locator in &group.locators {
                 let node = literal_child(store, group_node, &locator.name)?;
@@ -327,10 +373,14 @@ impl Location {
         Ok(())
     }
 
-    fn locators_mut(&mut self, name: &str) -> Option<&mut Group> {
-        self.groups
-            .iter_mut()
-            .find(|g| g.name.eq_ignore_ascii_case(name))
+    fn locators_mut(&self, name: &str) -> Option<RefMut<'_, Group>> {
+        RefMut::filter_map(self.state.borrow_mut(), |state| {
+            state
+                .groups
+                .iter_mut()
+                .find(|group| group.name.eq_ignore_ascii_case(name))
+        })
+        .ok()
     }
 }
 
@@ -438,15 +488,12 @@ impl Entity for Location {
             SET_MODEL_LOCATOR => {
                 let group = message.string()?.to_owned();
                 let name = message.string()?;
-                let Some(matrix) = self
-                    .locators_mut(&group)
-                    .and_then(|g| {
-                        g.locators
-                            .iter()
-                            .find(|l| l.name.eq_ignore_ascii_case(name))
-                    })
-                    .map(|l| l.matrix)
-                else {
+                let Some(matrix) = self.locators_mut(&group).and_then(|g| {
+                    g.locators
+                        .iter()
+                        .find(|l| l.name.eq_ignore_ascii_case(name))
+                        .map(|l| l.matrix)
+                }) else {
                     return Ok(0);
                 };
                 let Some(id) = self.last.filter(|&id| context.manager.is_valid(id)) else {
@@ -509,14 +556,14 @@ impl Entity for Location {
                 }
             }
             GROUP_RADIUS => {
-                let Some(group) = self.locators_mut(message.string()?) else {
+                let Some(mut group) = self.locators_mut(message.string()?) else {
                     return Ok(0);
                 };
                 group.radius = message.float()?;
                 true
             }
             LOCATOR_RADIUS => {
-                let Some(group) = self.locators_mut(message.string()?) else {
+                let Some(mut group) = self.locators_mut(message.string()?) else {
                     return Ok(0);
                 };
                 let name = message.string()?;
@@ -533,7 +580,9 @@ impl Entity for Location {
             }
             LOCATOR_EXISTS => {
                 let name = message.string()?;
-                self.groups
+                self.state
+                    .borrow()
+                    .groups
                     .iter()
                     .any(|g| g.locators.iter().any(|l| l.name.eq_ignore_ascii_case(name)))
             }
@@ -649,6 +698,44 @@ fn prefix(value: &str) -> String {
     } else {
         format!("{}/", value.trim_end_matches(['/', '\\']))
     }
+}
+
+fn location_model_path(directory: &str, name: &str) -> Result<String> {
+    ensure!(!name.is_empty(), "empty location model name");
+    let mut components = Vec::new();
+    for path in [directory, name] {
+        ensure!(
+            !path.starts_with(['/', '\\']) && !path.contains(':'),
+            "absolute location model path"
+        );
+        for component in path.split(['/', '\\']) {
+            match component {
+                "" | "." => {}
+                // Interior backgrounds are authored as siblings of the room.
+                ".." => {
+                    components
+                        .pop()
+                        .context("location model path escapes RESOURCE/models")?;
+                }
+                _ => components.push(component),
+            }
+        }
+    }
+    ensure!(!components.is_empty(), "empty location model path");
+    Ok(components.join("/"))
+}
+
+#[cfg(test)]
+#[test]
+fn location_model_references_resolve_authored_siblings_inside_models() -> Result<()> {
+    assert_eq!(
+        location_model_path("locations\\inside\\Residence01/", "..\\inside_back")?,
+        "locations/inside/inside_back"
+    );
+    assert!(location_model_path("locations/inside", "../../../outside").is_err());
+    assert!(location_model_path("locations/inside", "D:\\outside").is_err());
+    assert!(location_model_path("locations/inside", "\\outside").is_err());
+    Ok(())
 }
 
 fn literal_child(

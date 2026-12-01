@@ -414,26 +414,25 @@ impl Engine {
                 .location_navigation
                 .as_ref()
                 .and_then(|nav| nav.patch(location));
-            for (actor, notice) in
+            for mut event in
                 characters.execute_substep(location, patch.as_ref(), step, &self.host.entities)?
             {
-                if !self.host.entities.is_valid(actor) {
+                if !self.host.entities.is_valid(location) {
+                    return Ok(());
+                }
+                if !self.host.entities.is_valid(event.actor) {
                     continue;
                 }
-                let mut message = Message::new(
-                    "si",
-                    vec![
-                        MessageValue::String(notice.task.into()),
-                        MessageValue::Entity(actor),
-                    ],
-                )?;
                 self.runtime
-                    .emit(notice.event, &mut message, &mut self.host, self.limits)?;
+                    .emit(event.name, &mut event.message, &mut self.host, self.limits)?;
             }
             if remaining <= 100 {
                 break;
             }
             remaining -= step;
+        }
+        if !self.host.entities.is_valid(location) {
+            return Ok(());
         }
         // Native PostUpdate uses the remaining substep and visits up to five actors.
         characters.begin_updates(location, remaining as f32 * 0.001);

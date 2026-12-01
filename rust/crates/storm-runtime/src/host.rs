@@ -534,9 +534,13 @@ impl Host for NativeHost {
             .send_message_with_attributes(id, message, store)
     }
     fn entity_message_has_callbacks(&self, id: EntityId, message: &Message) -> bool {
-        self.interfaces
+        self.characters
             .as_ref()
-            .is_some_and(|interfaces| interfaces.has_node_callback(id))
+            .is_some_and(|characters| characters.has_detector_exit(id))
+            || self
+                .interfaces
+                .as_ref()
+                .is_some_and(|interfaces| interfaces.has_node_callback(id))
             || (matches!(
                 message.values().first(),
                 Some(storm_core::Value::Long(crate::ship::CREATE))
@@ -547,6 +551,13 @@ impl Host for NativeHost {
         id: EntityId,
         store: &mut AttributeStore,
     ) -> Result<Option<(&'static str, Message)>> {
+        if let Some(event) = self
+            .characters
+            .as_ref()
+            .and_then(|characters| characters.take_detector_exit(id))
+        {
+            return Ok(Some(event));
+        }
         if let Some(callback) = self
             .interfaces
             .as_ref()
@@ -560,6 +571,9 @@ impl Host for NativeHost {
         }
     }
     fn abort_entity_message_callbacks(&mut self, id: EntityId) -> Result<()> {
+        if let Some(characters) = &self.characters {
+            characters.clear_detector_exits(id);
+        }
         if let Some(ships) = &self.ships {
             ships.abort_mount(id, &mut self.entities)?;
         }

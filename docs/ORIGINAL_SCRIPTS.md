@@ -634,6 +634,23 @@ On macOS the replay opened Grégoire's original dialogue through
 `dlgReady` and accepted the tour using the configured Return binding.
 Charles followed Grégoire across Saint-Pierre without movement input.
 The original quest callback reached the tavern and opened `guide_4`.
+A continuation followed the first leg of the original tour to the
+governor's residence and dismissed `guide_15`.
+
+Character detectors read the live radii and authored positions of GM
+locator groups. They send the original entry, dwell and exit messages
+with both entity references and squared horizontal distance where the
+message calls for it. When the nearest locator changes, its predecessor
+exits first. Removing an active detector sends its exit before the
+script's `SendMessage` returns. This lets the original door scripts
+select the active link and decide whether the action is allowed.
+Location model references can resolve an authored sibling such as
+`..\\inside_back` within `RESOURCE/models`.
+In the macOS replay, Charles was placed at the authored gate of the
+governor's residence after the tour. The original left mouse binding
+then started the transition to `FortFrance_townhall`. Loading reached
+the room's light placement script, which still requires message 30128.
+
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the
 source location and the caller continued loading the town. With optional
