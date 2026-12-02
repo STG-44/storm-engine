@@ -663,8 +663,19 @@ A left mouse click selected `FortFrance_Mayor` and displayed the
 `First time` node of `Common_Mayor.c`.
 A second replay accepted the original responses through `Sharlie_1`.
 The dialogue-exit callback then finished the guard and officer setup.
-The residence sequence reaches `MainHeroFightModeOff`, which still needs
-the original animated `ChangeFightMode` character command.
+
+`SetFightMode` and `ChangeFightMode` ask the original
+`Location_CharacterIsFight` handler and return the previous stance.
+A successful switch sends `Character_ChangeFightMode` with the new and
+previous values. The animated command plays the character's
+`Normal to fight` or `Fight to normal` ANI action at its authored speed
+and transfers both sabers at the first eligible weapon event or at clip
+end. The Rust renderer currently presents a single pose per character
+and still needs the native crossfade between animation tracks.
+The original macOS replay now passes `MainHeroFightModeOff`, spawns
+`ShOfficer` and displays his `Sharlie_arest` dialogue. Accepting the
+dialogue requests `FortFrance_prison`. The subsequent day-update script
+still needs to append a float to a string before the transition completes.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the

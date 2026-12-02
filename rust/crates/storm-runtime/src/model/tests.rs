@@ -1662,6 +1662,140 @@ fn native_character_targets_expire_clear_and_follow_sight_and_hearing() -> Resul
 }
 
 #[test]
+fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Result<()> {
+    let files = player_fixture()?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("RESOURCE/animation/hero.ani"),
+        r#"animation=hero.an
+        [idle_1]
+        start_time=0
+        end_time=2
+        [Normal to fight]
+        start_time=0
+        end_time=3
+        speed=2
+        event="Blade to hand", 2, normal
+        event="LStep", 0, normal
+        event="Ignored in forward playback", 0, reverse
+        event="Move blade", 1, normal
+        [Fight to normal]
+        start_time=0
+        end_time=3
+        type=reverse
+        event="Ignored in reverse playback", 3, normal
+        event="RStep", 50%, always
+        "#,
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player;
+        bool allowFight;
+        #event_handler("tryDraw", "TryDraw");
+        #event_handler("draw", "Draw");
+        #event_handler("putAway", "PutAway");
+        #event_handler("Location_CharacterIsFight", "CanFight");
+        #event_handler("Character_ChangeFightMode", "StanceChanged");
+        void Main() {
+            CreateEntity(&loc,"location");
+            SendMessage(loc,"lssll",30100,"locators","",10,0);
+            SendMessage(loc,"l",30130);
+            player.index = 19;
+            CreateEntity(&player,"Player");
+            SendMessage(player,"lss",30200,"hero","hero");
+            SendMessage(player,"llsfll",30360,0,"saber",0.1,0,0);
+            SendMessage(player,"lss",30212,"RLD","Entry");
+        }
+        bool CanFight() {
+            aref actor = GetEventData();
+            if (actor.index == 19) Trace("policy");
+            if (SendMessage(player,"ls",30373,"IsFightMode")) Trace("was fighting");
+            return allowFight;
+        }
+        void StanceChanged() {
+            int current = GetEventData();
+            int previous = GetEventData();
+            if (current == 1 && previous == 0) Trace("drew");
+            if (current == 0 && previous == 1) Trace("put away");
+        }
+        void TryDraw() {
+            if (!SendMessage(player,"lsl",30373,"ChangeFightMode",true)
+                && !SendMessage(player,"ls",30373,"IsFightMode")) Trace("denied");
+        }
+        void Draw() {
+            allowFight = true;
+            if (!SendMessage(player,"lsl",30373,"ChangeFightMode",true)
+                && SendMessage(player,"ls",30373,"IsFightMode")) Trace("entered");
+        }
+        void PutAway() {
+            allowFight = false;
+            if (SendMessage(player,"lsl",30373,"ChangeFightMode",false)) Trace("old stance");
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |message| {
+        log.borrow_mut().push(message.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    let assert_pose = |in_hand: bool, frame: f32| -> Result<()> {
+        let draws = models.draws()?;
+        let [actor, saber] = &draws[..] else {
+            anyhow::bail!("expected a character with one saber");
+        };
+        assert!((actor.character_frame.context("missing character frame")? - frame).abs() < 1e-4);
+        let saber_y = if in_hand { 5.3 } else { 4.8 };
+        assert!((saber.matrix[13] - saber_y).abs() < 1e-4);
+        Ok(())
+    };
+    engine.frame(0)?;
+    engine.emit_event("tryDraw", &mut Message::new("", vec![])?)?;
+    engine.emit_event("draw", &mut Message::new("", vec![])?)?;
+    engine.frame(25)?;
+    assert_pose(false, 0.5)?;
+    engine.emit_event("putAway", &mut Message::new("", vec![])?)?;
+    engine.frame(30)?;
+    assert_pose(true, 1.1)?;
+    for _ in 0..4 {
+        engine.frame(25)?;
+    }
+    assert_pose(true, 3.0)?;
+    engine.emit_event("putAway", &mut Message::new("", vec![])?)?;
+    for _ in 0..4 {
+        engine.frame(25)?;
+    }
+    assert_pose(true, 2.0)?;
+    for _ in 0..8 {
+        engine.frame(25)?;
+    }
+    assert_pose(false, 0.0)?;
+    assert_eq!(
+        *trace.borrow(),
+        [
+            "policy",
+            "denied",
+            "policy",
+            "drew",
+            "entered",
+            "old stance",
+            "policy",
+            "was fighting",
+            "put away",
+            "old stance",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> Result<()> {
     let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;

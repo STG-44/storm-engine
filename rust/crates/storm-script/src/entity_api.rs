@@ -120,9 +120,12 @@ pub(crate) fn call(
                         let Some((event, message)) = step else {
                             return Ok(());
                         };
-                        program
+                        let value = program
                             .dispatch_message(event, Some(message), execution, depth + 1)
                             .with_context(|| format!("entity message callback {event}"))?;
+                        execution
+                            .host
+                            .entity_message_callback_result(id, event, value)?;
                     }
                     bail!("entity message callback budget")
                 })();

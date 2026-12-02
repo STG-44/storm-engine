@@ -63,6 +63,8 @@ const GET_TASK: i32 = 30403;
 const REALIZE: u8 = 1;
 const SUN_TRACE: u8 = 18;
 const HEIGHT: f32 = 1.8;
+const CAN_FIGHT: &str = "Location_CharacterIsFight";
+const FIGHT_MODE_CHANGED: &str = "Character_ChangeFightMode";
 
 fn radius(fighting: bool) -> f32 {
     if fighting { 1.5 } else { 0.7 }
@@ -115,6 +117,7 @@ struct CharacterState {
     rooms: RefCell<BTreeMap<u64, supervisor::Supervisor>>,
     input: Cell<Input>,
     detector_exits: RefCell<BTreeMap<u64, VecDeque<Message>>>,
+    fight_mode_callbacks: RefCell<BTreeMap<u64, FightModeCallback>>,
 }
 
 #[derive(Clone, Default)]
@@ -258,11 +261,15 @@ impl Characters {
         Ok(notices)
     }
 
-    pub(crate) fn has_detector_exit(&self, actor: EntityId) -> bool {
+    pub(crate) fn has_message_callback(&self, actor: EntityId) -> bool {
         self.0.detector_exits.borrow().contains_key(&actor.raw())
+            || matches!(
+                self.0.fight_mode_callbacks.borrow().get(&actor.raw()),
+                Some(FightModeCallback::Request(_) | FightModeCallback::Changed { .. })
+            )
     }
 
-    pub(crate) fn take_detector_exit(&self, actor: EntityId) -> Option<(&'static str, Message)> {
+    fn take_detector_exit(&self, actor: EntityId) -> Option<(&'static str, Message)> {
         let mut exits = self.0.detector_exits.borrow_mut();
         let queue = exits.get_mut(&actor.raw())?;
         let message = queue.pop_front()?;
@@ -270,6 +277,76 @@ impl Characters {
             exits.remove(&actor.raw());
         }
         Some((detector::EXIT, message))
+    }
+
+    pub(crate) fn next_message_callback(
+        &self,
+        actor: EntityId,
+    ) -> Result<Option<(&'static str, Message)>> {
+        let mut callbacks = self.0.fight_mode_callbacks.borrow_mut();
+        let event = match callbacks.get(&actor.raw()).copied() {
+            Some(FightModeCallback::Request(request)) => {
+                callbacks.insert(actor.raw(), FightModeCallback::Checking(request));
+                (CAN_FIGHT, Message::new("i", vec![Value::Entity(actor)])?)
+            }
+            Some(FightModeCallback::Changed { current, previous }) => {
+                callbacks.remove(&actor.raw());
+                (
+                    FIGHT_MODE_CHANGED,
+                    Message::new(
+                        "ll",
+                        vec![
+                            Value::Long(i32::from(current)),
+                            Value::Long(i32::from(previous)),
+                        ],
+                    )?,
+                )
+            }
+            _ => return Ok(self.take_detector_exit(actor)),
+        };
+        Ok(Some(event))
+    }
+
+    pub(crate) fn message_callback_result(
+        &self,
+        id: EntityId,
+        event: &str,
+        result: Option<storm_script::Value>,
+    ) -> Result<()> {
+        if event != CAN_FIGHT {
+            return Ok(());
+        }
+        let Some(FightModeCallback::Checking(request)) =
+            self.0.fight_mode_callbacks.borrow_mut().remove(&id.raw())
+        else {
+            return Ok(());
+        };
+        let actor = self
+            .0
+            .rooms
+            .borrow()
+            .get(&request.location.raw())
+            .and_then(|room| room.actors().find(|(actor, _)| *actor == id))
+            .and_then(|(_, actor)| actor.upgrade());
+        let Some(actor) = actor else {
+            return Ok(());
+        };
+        let mut actor = actor.try_borrow_mut()?;
+        // DATA::Get accepts script integers, and an absent or differently
+        // typed result leaves the stance available.
+        let fighting = request.fighting && !matches!(result, Some(storm_script::Value::Int(0)));
+        let previous = actor.fighting;
+        if actor.can_change_fight_mode(fighting) {
+            actor.apply_fight_mode(fighting, request.animated);
+            self.0.fight_mode_callbacks.borrow_mut().insert(
+                id.raw(),
+                FightModeCallback::Changed {
+                    current: fighting,
+                    previous,
+                },
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn update_dialogue_action(
@@ -301,8 +378,12 @@ impl Characters {
         Ok(None)
     }
 
-    pub(crate) fn clear_detector_exits(&self, actor: EntityId) {
+    pub(crate) fn clear_message_callbacks(&self, actor: EntityId) {
         self.0.detector_exits.borrow_mut().remove(&actor.raw());
+        self.0
+            .fight_mode_callbacks
+            .borrow_mut()
+            .remove(&actor.raw());
     }
 
     pub(crate) fn begin_updates(&self, location: EntityId, elapsed: f32) {
@@ -347,6 +428,7 @@ struct Playback {
     idle: Option<Action>,
     travel: Option<Action>,
     selected: Option<Action>,
+    stance: Option<StanceTransition>,
     sockets: [[Option<Socket>; 2]; 3],
     head: Option<Socket>,
     seconds: f32,
@@ -354,6 +436,9 @@ struct Playback {
 
 impl Playback {
     fn frame(&self) -> f32 {
+        if let Some(stance) = self.stance {
+            return stance.action.frame_at(stance.advance, false);
+        }
         self.selected
             .or(self.travel)
             .or(self.idle)
@@ -365,6 +450,28 @@ impl Playback {
                 )
             })
     }
+}
+
+#[derive(Clone, Copy)]
+struct StanceTransition {
+    action: Action,
+    advance: f32,
+    transfer: f32,
+    transferred: bool,
+}
+
+#[derive(Clone, Copy)]
+struct FightModeRequest {
+    location: EntityId,
+    fighting: bool,
+    animated: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FightModeCallback {
+    Request(FightModeRequest),
+    Checking(FightModeRequest),
+    Changed { current: bool, previous: bool },
 }
 
 struct Actor {
@@ -458,17 +565,63 @@ impl CharacterNotice {
 }
 
 impl Actor {
-    fn set_fight_mode(&mut self, fighting: bool) -> bool {
-        let old = self.fighting;
-        if old != fighting
+    fn can_change_fight_mode(&self, fighting: bool) -> bool {
+        self.fighting != fighting
             && !self.fight_locked
             && (self.fight_unarmed || self.equipment.saber_equipped())
-        {
-            self.fighting = fighting;
-            self.equipment.draw_sabers(fighting);
-            self.publish_view();
+            && self.model.as_ref().is_none_or(|model| {
+                model
+                    .stance
+                    .is_none_or(|stance| stance.advance >= stance.action.span())
+            })
+    }
+
+    fn request_fight_mode(&mut self, fighting: bool, animated: bool) -> bool {
+        let old = self.fighting;
+        if self.can_change_fight_mode(fighting) {
+            self.characters
+                .0
+                .fight_mode_callbacks
+                .borrow_mut()
+                .entry(self.id.raw())
+                .or_insert(FightModeCallback::Request(FightModeRequest {
+                    location: self.location,
+                    fighting,
+                    animated,
+                }));
         }
         old
+    }
+
+    fn apply_fight_mode(&mut self, fighting: bool, animated: bool) {
+        self.fighting = fighting;
+        let stance = if let Some(model) = &mut self.model {
+            let name = if fighting {
+                "Normal to fight"
+            } else {
+                "Fight to normal"
+            };
+            model.stance = animated
+                .then(|| model.source.action(name))
+                .flatten()
+                .filter(|action| action.span() > 0.0)
+                .map(|action| {
+                    self.motor.stop(model);
+                    StanceTransition {
+                        action,
+                        advance: 0.0,
+                        transfer: model.source.blade_transfer_frame(name, action),
+                        transferred: false,
+                    }
+                });
+            model.stance
+        } else {
+            None
+        };
+        if stance.is_none() {
+            self.equipment.draw_sabers(fighting);
+        }
+        self.publish_view();
     }
 
     fn set_task(&mut self, task: Task, restored: bool) -> bool {
@@ -480,8 +633,8 @@ impl Actor {
             _ => task,
         };
         self.travel = None;
-        if !matches!(task, Task::None) {
-            self.set_fight_mode(false);
+        if !matches!(task, Task::None) && self.can_change_fight_mode(false) {
+            self.apply_fight_mode(false, false);
         }
         if let Task::Travel { target, running } = task {
             let patch = self
@@ -602,6 +755,7 @@ impl Actor {
             idle,
             travel: None,
             selected: None,
+            stance: None,
             sockets: weapon_sockets(&geometry),
             head: geometry.attachment("camera"),
             seconds: 0.0,
@@ -798,7 +952,7 @@ impl Actor {
     }
 
     fn destroy(&mut self, context: &mut EntityDestroy<'_>) -> Result<()> {
-        self.characters.clear_detector_exits(self.id);
+        self.characters.clear_message_callbacks(self.id);
         if let Some(model) = self.model.take() {
             context.manager.erase(model.id);
         }
@@ -856,6 +1010,13 @@ impl Actor {
         let Some(model) = self.model.as_mut().filter(|_| self.published) else {
             return (None, None);
         };
+        if elapsed > 0.0
+            && model
+                .stance
+                .is_some_and(|stance| stance.advance >= stance.action.span())
+        {
+            model.stance = None;
+        }
         let Some(patch) = patch else {
             self.motor.stop(model);
             return (None, None);
@@ -863,7 +1024,11 @@ impl Actor {
         if elapsed == 0.0 {
             return (None, None);
         }
-        if self.in_dialog || model.selected.is_some() || controls.locked == Some(self.id) {
+        if self.in_dialog
+            || model.selected.is_some()
+            || model.stance.is_some()
+            || controls.locked == Some(self.id)
+        {
             self.motor.stop(model);
             return (
                 self.motor
@@ -995,7 +1160,18 @@ impl Actor {
             models.set_matrix(model.id, pose_matrix(self.motor.render_pose(self.pose)))?;
             self.active_seconds += f64::from(delta) * 0.001;
         }
-        model.seconds += elapsed;
+        if let Some(stance) = &mut model.stance {
+            let before_end = stance.advance < stance.action.span();
+            stance.advance += elapsed * model.source.skeleton.fps * stance.action.speed;
+            if (!stance.transferred && stance.advance >= stance.transfer)
+                || (before_end && stance.advance >= stance.action.span())
+            {
+                self.equipment.draw_sabers(self.fighting);
+                stance.transferred = true;
+            }
+        } else {
+            model.seconds += elapsed;
+        }
         models.set_character_frame(model.id, model.frame())?;
         self.publish_view();
         Ok(notice)
@@ -1295,7 +1471,8 @@ impl Actor {
                     self.publish_view();
                     true
                 }
-                "setfightmode" => self.set_fight_mode(message.long()? != 0),
+                "setfightmode" => self.request_fight_mode(message.long()? != 0, false),
+                "changefightmode" => self.request_fight_mode(message.long()? != 0, true),
                 "isfightmode" | "checkfightmode" => self.fighting,
                 "finddialogcharacter" => {
                     let index = self

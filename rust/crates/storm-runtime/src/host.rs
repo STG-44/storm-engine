@@ -536,7 +536,7 @@ impl Host for NativeHost {
     fn entity_message_has_callbacks(&self, id: EntityId, message: &Message) -> bool {
         self.characters
             .as_ref()
-            .is_some_and(|characters| characters.has_detector_exit(id))
+            .is_some_and(|characters| characters.has_message_callback(id))
             || self
                 .interfaces
                 .as_ref()
@@ -551,10 +551,8 @@ impl Host for NativeHost {
         id: EntityId,
         store: &mut AttributeStore,
     ) -> Result<Option<(&'static str, Message)>> {
-        if let Some(event) = self
-            .characters
-            .as_ref()
-            .and_then(|characters| characters.take_detector_exit(id))
+        if let Some(characters) = &self.characters
+            && let Some(event) = characters.next_message_callback(id)?
         {
             return Ok(Some(event));
         }
@@ -570,9 +568,22 @@ impl Host for NativeHost {
             None => Ok(None),
         }
     }
+    fn entity_message_callback_result(
+        &mut self,
+        id: EntityId,
+        event: &str,
+        value: Option<Value>,
+    ) -> Result<()> {
+        if self.entities.is_valid(id)
+            && let Some(characters) = &self.characters
+        {
+            characters.message_callback_result(id, event, value)?;
+        }
+        Ok(())
+    }
     fn abort_entity_message_callbacks(&mut self, id: EntityId) -> Result<()> {
         if let Some(characters) = &self.characters {
-            characters.clear_detector_exits(id);
+            characters.clear_message_callbacks(id);
         }
         if let Some(ships) = &self.ships {
             ships.abort_mount(id, &mut self.entities)?;

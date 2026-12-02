@@ -112,6 +112,14 @@ pub trait Host {
     ) -> Result<Option<(&'static str, storm_core::Message)>> {
         Ok(None)
     }
+    fn entity_message_callback_result(
+        &mut self,
+        _entity: EntityId,
+        _event: &str,
+        _value: Option<Value>,
+    ) -> Result<()> {
+        Ok(())
+    }
     fn abort_entity_message_callbacks(&mut self, _entity: EntityId) -> Result<()> {
         Ok(())
     }

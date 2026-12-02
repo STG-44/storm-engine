@@ -39,7 +39,7 @@ impl Action {
     }
 
     pub(crate) fn frame_at(self, advance: f32, repeat: bool) -> f32 {
-        let span = (self.clip.last - self.clip.first) as f32;
+        let span = self.span();
         let position = if span > 0.0 && repeat {
             advance.rem_euclid(span)
         } else {
@@ -50,6 +50,10 @@ impl Action {
         } else {
             self.clip.first as f32 + position
         }
+    }
+
+    pub(crate) fn span(self) -> f32 {
+        (self.clip.last - self.clip.first) as f32
     }
 }
 
@@ -80,6 +84,20 @@ impl CharacterAnimation {
             }),
             reverse: field("type").is_some_and(|text| text.eq_ignore_ascii_case("reverse")),
         })
+    }
+
+    pub(crate) fn blade_transfer_frame(&self, name: &str, action: Action) -> f32 {
+        let span = action.span();
+        self.descriptor
+            .lines()
+            .map(str::trim_ascii)
+            .skip_while(|line| {
+                !ini_section(line).is_some_and(|section| section.eq_ignore_ascii_case(name))
+            })
+            .skip(1)
+            .take_while(|line| ini_section(line).is_none())
+            .filter_map(|line| stance_event_frame(line, action))
+            .fold(span, f32::min)
     }
 
     pub(crate) fn action_data<const N: usize>(
@@ -151,6 +169,60 @@ impl CharacterAnimation {
             skinning: OnceCell::new(),
         })
     }
+}
+
+fn stance_event_frame(line: &str, action: Action) -> Option<f32> {
+    let (field, data) = line.split_once('=')?;
+    if !field.trim_ascii().eq_ignore_ascii_case("event") {
+        return None;
+    }
+    let (event, time) = data.trim_ascii_start().strip_prefix('"')?.split_once('"')?;
+    let event = event.to_ascii_lowercase();
+    // Character::ActionEvent reaches the saber transfer after handling these events.
+    if matches!(
+        event.as_str(),
+        "" | "lstep"
+            | "rstep"
+            | "swim"
+            | "resact"
+            | "attack"
+            | "gbattack"
+            | "parry start"
+            | "parry end"
+            | "feint start"
+            | "feint end"
+            | "recoil start"
+            | "recoil end"
+            | "death sound"
+    ) || event.starts_with("sndalliace_")
+        || event.starts_with("itemaction_")
+    {
+        return None;
+    }
+    let time = time
+        .split(';')
+        .next()?
+        .trim_ascii_start()
+        .strip_prefix(',')?;
+    let (frame, direction) = time.split_once(',').unwrap_or((time, ""));
+    let direction = direction.trim_ascii();
+    if !direction.eq_ignore_ascii_case("always")
+        && action.reverse != direction.eq_ignore_ascii_case("reverse")
+    {
+        return None;
+    }
+    let span = action.span();
+    let frame = frame.trim_ascii();
+    let offset = match frame.strip_suffix('%') {
+        Some(percent) => span * (percent.parse::<u32>().ok()?.min(100) as f32 / 100.0),
+        None => frame.parse::<u32>().ok()? as f32 - action.clip.first as f32,
+    }
+    .clamp(0.0, span);
+    Some(if action.reverse {
+        span - offset
+    } else {
+        offset
+    })
 }
 
 #[derive(Default)]
