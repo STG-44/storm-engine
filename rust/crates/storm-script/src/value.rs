@@ -193,6 +193,7 @@ impl Value {
                         .transpose()?
                         .unwrap_or_default(),
                 ),
+                (Self::String(_), Self::Float(value)) => Self::String(format_appended_float(value)),
                 (_, value) => value,
             };
             let stringify = |v: Self| -> Result<String> {
@@ -295,4 +296,28 @@ impl Value {
         };
         Ok(Self::Float(value))
     }
+}
+
+fn format_appended_float(value: f32) -> String {
+    if !value.is_finite() {
+        return storm_core::format_float(value);
+    }
+    // DATA::Plus uses {fmt}'s shortest f32 representation, with even
+    // rounding for ties and exponent notation outside [-4, 16).
+    let shortest = format!("{value:e}");
+    let (mantissa, _) = shortest
+        .split_once('e')
+        .expect("finite scientific notation");
+    let decimals = mantissa
+        .split_once('.')
+        .map_or(0, |(_, digits)| digits.len());
+    let rounded = format!("{:.decimals$e}", f64::from(value));
+    let (mantissa, exponent) = rounded.split_once('e').expect("finite scientific notation");
+    let exponent: i32 = exponent.parse().expect("formatted exponent");
+    if !(-4..16).contains(&exponent) {
+        return format!("{mantissa}e{exponent:+03}");
+    }
+    let decimal: f64 = rounded.parse().expect("formatted decimal");
+    let precision = (decimals as i32 - exponent).max(0) as usize;
+    format!("{decimal:.precision$}")
 }

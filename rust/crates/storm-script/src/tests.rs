@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn appending_a_float_to_a_script_string_matches_native_fmt() -> Result<()> {
+    let program =
+        Program::compile(r#"string DayLog(float value) { return "dayRandom == " + value; }"#)?;
+    for (value, expected) in [
+        (0.1, "0.1"),
+        (f32::from_bits(0x4a41_4c9d), "3167015.2"),
+        (0.0001, "0.0001"),
+        (0.00001, "1e-05"),
+        (1e15, "1000000000000000"),
+        (1e16, "1e+16"),
+        (f32::from_bits(1), "1e-45"),
+        (-0.0, "-0"),
+        (f32::INFINITY, "inf"),
+        (-f32::NAN, "-nan"),
+    ] {
+        assert_eq!(
+            program.call("DayLog", &[Value::Float(value)], &mut (), Limits::default())?,
+            Value::String(format!("dayRandom == {expected}"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_color_bit_functions_keep_the_signed_integer_bits() -> Result<()> {
     assert_eq!(
         eval("int", "and(4278190080, argb(128,32,64,4))")?,

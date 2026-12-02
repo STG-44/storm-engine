@@ -153,6 +153,9 @@ Invalid ranges return an empty string. A range that splits a UTF-8
 character also returns empty so the VM keeps valid text. `Pow` converts
 both operands to floats before exponentiation, including the integer
 precision argument in the original interface's `FloatToString`.
+Appending a float to a script string uses the original `DATA::Plus`
+format. It keeps the shortest round-trip representation of the float
+and uses scientific notation for decimal exponents outside −4 through 15.
 
 Configured startup connects `script_libriary_test` to the original range,
 clamp and degree-conversion operations. The portable performance counter
@@ -674,8 +677,9 @@ end. The Rust renderer currently presents a single pose per character
 and still needs the native crossfade between animation tracks.
 The original macOS replay now passes `MainHeroFightModeOff`, spawns
 `ShOfficer` and displays his `Sharlie_arest` dialogue. Accepting the
-dialogue requests `FortFrance_prison`. The subsequent day-update script
-still needs to append a float to a string before the transition completes.
+dialogue requests `FortFrance_prison` and advances the game calendar.
+The day-update script logs its fractional random value, and the replay
+renders the prison after the loading image and fade have cleared.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the
