@@ -26,6 +26,47 @@ fn run(source: &str) -> Result<Value> {
 }
 
 #[test]
+fn absent_attribute_reads_report_the_source_and_push_the_native_error_string() -> Result<()> {
+    #[derive(Default)]
+    struct Diagnostics(Vec<String>);
+    impl Host for Diagnostics {
+        fn call(&mut self, name: &str, arguments: &[Value]) -> Result<Value> {
+            ().call(name, arguments)
+        }
+        fn script_diagnostic(&mut self, message: &str) {
+            self.0.push(message.to_owned());
+        }
+    }
+    let program = Program::compile(
+        r#"
+        string Main() {
+            object world;
+            aref routes, unbound;
+            ref invalidKey;
+            world.travel.t0.town = "Saint-Pierre";
+            makearef(routes, world.travel);
+            string missing = "t1";
+            string first = routes.(missing).town;
+            string second = world.absent.(invalidKey);
+            string third = unbound.town;
+            if (CheckAttribute(world, "travel.t1") || CheckAttribute(world, "absent")) return "created";
+            return first + "|" + second + "|" + third + "|" + routes.t0.town;
+        }
+        "#,
+    )?;
+    let mut host = Diagnostics::default();
+    assert_eq!(
+        program.call("Main", &[], &mut host, Limits::default())?,
+        Value::String("error|error|error|Saint-Pierre".into())
+    );
+    assert_eq!(host.0.len(), 3);
+    assert!(host.0[0].contains("main") && host.0[0].ends_with("missing attribute: t1"));
+    assert!(host.0[1].ends_with("missing attribute: absent"));
+    assert!(host.0[2].ends_with("null attribute pointer"));
+    Ok(())
+}
+
+#[test]
 fn numeric_attribute_components_preserve_leading_zeros_in_fixed_and_dynamic_paths() -> Result<()> {
     let result = run(
         "int main(){object ship;string rank=\"ranks.rank1\";ship.(rank).1=7;ship.(rank).01=11;ship.1x0.icon=9;return sti(ship.ranks.rank1.1)*100+sti(ship.(rank).01)+sti(ship.1X0.icon);}",
@@ -155,7 +196,10 @@ fn fixed_and_dynamic_paths_keep_original_creation_and_value_rules() -> Result<()
         )?,
         Value::Int(10)
     );
-    assert!(run("int main(){object o;return sti(o.missing);}").is_err());
+    assert_eq!(
+        run("int main(){object o;return sti(o.missing);}")?,
+        Value::Int(0)
+    );
     Ok(())
 }
 

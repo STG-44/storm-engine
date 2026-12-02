@@ -592,44 +592,59 @@ impl Program {
                             .bind_attribute(attribute)?;
                     }
                     Instruction::Attribute(path, mode) => {
+                        let read = matches!(mode, AttributeMode::Read);
                         let base = targets
                             .pop()
                             .context("script target stack underflow")?
                             .variable
-                            .value()?
-                            .attributes()?;
-                        let segments = path
-                            .iter()
-                            .map(|access| -> Result<_> {
-                                Ok(match access {
-                                    Access::Literal(s) => (s.clone(), false),
-                                    Access::Dynamic(slot) => {
-                                        let value =
-                                            slot.variable(&locals, execution.state)?.load()?;
-                                        let key = value.clone().path_text()?;
-                                        // ADVANCE_AP and VERIFY_AP convert the key in EX.
-                                        // Assignment targets use ACCESS_VAR instead.
-                                        if !matches!(mode, AttributeMode::Write) {
-                                            let expression = if matches!(value, Value::Reference(_))
-                                            {
-                                                value
-                                            } else {
-                                                Value::String(key.clone())
-                                            };
-                                            execution.state.set_expression(expression);
-                                        }
-                                        (key, true)
+                            .value()?;
+                        let segment = |access: &Access| -> Result<_> {
+                            Ok(match access {
+                                Access::Literal(s) => (s.clone(), false),
+                                Access::Dynamic(slot) => {
+                                    let value = slot.variable(&locals, execution.state)?.load()?;
+                                    let key = value.clone().path_text()?;
+                                    // ADVANCE_AP and VERIFY_AP convert the key in EX.
+                                    // Assignment targets use ACCESS_VAR instead.
+                                    if !matches!(mode, AttributeMode::Write) {
+                                        let expression = if matches!(value, Value::Reference(_)) {
+                                            value
+                                        } else {
+                                            Value::String(key.clone())
+                                        };
+                                        execution.state.set_expression(expression);
                                     }
-                                })
+                                    (key, true)
+                                }
                             })
-                            .collect::<Result<Vec<_>>>()?;
-                        let attribute =
-                            base.walk(&segments, !matches!(mode, AttributeMode::Read))?;
-                        stack.push(match mode {
-                            AttributeMode::Read => Value::String(attribute.value()?),
-                            AttributeMode::Bind | AttributeMode::Write => {
-                                Value::AReference(Some(attribute))
+                        };
+                        let base = base.resolved()?;
+                        let attribute = if read && matches!(base, Value::AReference(None)) {
+                            Err(objects::MissingAttribute(None).into())
+                        } else if read
+                            && path
+                                .iter()
+                                .any(|access| matches!(access, Access::Dynamic(_)))
+                        {
+                            path.iter().try_fold(base.attributes()?, |parent, access| {
+                                parent.walk(&[segment(access)?], false)
+                            })
+                        } else {
+                            let segments = path.iter().map(segment).collect::<Result<Vec<_>>>()?;
+                            base.attributes()?.walk(&segments, !read)
+                        };
+                        stack.push(match attribute {
+                            Ok(attribute) if read => Value::String(attribute.value()?),
+                            Ok(attribute) => Value::AReference(Some(attribute)),
+                            Err(error) if read && error.is::<objects::MissingAttribute>() => {
+                                // STACK_PUSH AP_VALUE logs a missing read and pushes "error".
+                                execution.host.script_diagnostic(&format!(
+                                    "{name} {}:{}:{}: {error}",
+                                    located.file, located.line, located.column
+                                ));
+                                Value::String("error".into())
                             }
+                            Err(error) => return Err(error),
                         });
                     }
                     Instruction::WriteAttribute => {

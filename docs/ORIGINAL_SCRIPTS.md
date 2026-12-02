@@ -156,6 +156,9 @@ precision argument in the original interface's `FloatToString`.
 Appending a float to a script string uses the original `DATA::Plus`
 format. It keeps the shortest round-trip representation of the float
 and uses scientific notation for decimal exponents outside −4 through 15.
+Missing attribute reads report the script source and push the original
+`"error"` string. This applies to both fixed names and dynamic paths,
+and the read leaves the missing attribute absent.
 
 Configured startup connects `script_libriary_test` to the original range,
 clamp and degree-conversion operations. The portable performance counter
@@ -680,6 +683,9 @@ The original macOS replay now passes `MainHeroFightModeOff`, spawns
 dialogue requests `FortFrance_prison` and advances the game calendar.
 The day-update script logs its fractional random value, and the replay
 renders the prison after the loading image and fade have cleared.
+The original daily AI also encountered a missing travel route from
+SanAndres in a separate replay. Its diagnostics retained the source
+locations, and the prison fade still finished.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the

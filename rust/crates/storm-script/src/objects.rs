@@ -12,6 +12,20 @@ const MAX_NODES: usize = 32768;
 const MAX_NAMES: usize = 8192;
 pub(crate) mod native;
 
+#[derive(Debug)]
+pub(crate) struct MissingAttribute(pub(crate) Option<String>);
+
+impl std::fmt::Display for MissingAttribute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(name) => write!(f, "missing attribute: {name}"),
+            None => f.write_str("null attribute pointer"),
+        }
+    }
+}
+
+impl std::error::Error for MissingAttribute {}
+
 #[derive(Clone, Default)]
 pub struct World(Rc<Storage>);
 #[derive(Default)]
@@ -295,12 +309,14 @@ impl AttributeReference {
                 } else {
                     store
                         .find_path(current, name)?
-                        .context("missing dynamic attribute")?
+                        .ok_or_else(|| MissingAttribute(Some(name.clone())))?
                 }
             } else if create {
                 store.verify_attribute(current, name)?
             } else {
-                store.child(current, name).context("missing attribute")?
+                store
+                    .child(current, name)
+                    .ok_or_else(|| MissingAttribute(Some(name.clone())))?
             };
         }
         Ok(Self {
