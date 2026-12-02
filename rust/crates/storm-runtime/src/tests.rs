@@ -2534,6 +2534,7 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
         r#"
         #event_handler("frame", "Tick");
         #event_handler("DialogEvent", "ProcessDialogEvent");
+        #event_handler("evntDialogExit", "QuestDialogExitProcedure");
         #event_handler("LAi_event_Character_TemplateComplite", "LAi_Character_TemplateComplite_Event");
         #event_handler("arm", "Arm");
         bool armed;
@@ -2546,8 +2547,14 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
             Busy();
             Trace("dialogue done");
             PostEvent("LAi_event_Character_TemplateComplite", 1);
+            PostEvent("evntDialogExit", 1, "l", 75);
         }
         void LAi_Character_TemplateComplite_Event() { Busy(); Trace("task done"); }
+        void QuestDialogExitProcedure() {
+            int characterIndex = GetEventData();
+            for (int i=0; i<12; i++) Busy();
+            Trace("dialogue exit=" + characterIndex);
+        }
         void Arm() { armed = true; }
         void Tick() { if (armed) Busy(); }
         "#,
@@ -2570,7 +2577,8 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
         [
             "script:main done",
             "script:dialogue done",
-            "script:task done"
+            "script:task done",
+            "script:dialogue exit=75"
         ]
     );
     engine.shutdown()?;

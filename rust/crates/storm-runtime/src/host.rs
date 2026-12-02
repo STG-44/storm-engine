@@ -612,7 +612,9 @@ impl Host for NativeHost {
         let loading = match (event, function) {
             ("frame", "main_start" | "newgame_continue")
             | ("faderevent_endfade", "reloadendfade")
-            | ("eventloadlocation", "dodeletefakelocation") => true,
+            | ("eventloadlocation", "dodeletefakelocation")
+            // Quest callbacks on dialogue exit can generate a whole group of equipped actors.
+            | ("evntdialogexit", "questdialogexitprocedure") => true,
             ("questdelayexit", "doquestdelayexit") => matches!(
                 message.and_then(|message| message.values().first()),
                 Some(storm_core::Value::String(quest)) if quest.eq_ignore_ascii_case("Sharlie_Start")

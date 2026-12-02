@@ -600,9 +600,10 @@ responses from `dialog.ini`, writes the selected node back to the script,
 and releases the dialogue time scale on close. Script strings accept up
 to 8 KiB after UTF-8 decoding to cover long original Russian dialogue
 such as the town tour in `Guide.c`. The configured game gives dialogue
-choices and character task completion a separate instruction budget so
-quest callbacks can rescan the original item table when changing actor
-type. Voice playback and editable dialogue responses remain pending.
+choices and character task completion a separate instruction budget.
+The original dialogue-exit quest dispatcher uses the loading budget
+because it can generate and outfit a group of quest characters.
+Voice playback and editable dialogue responses remain pending.
 
 The unchanged new-game replay enters the opening ship compartment
 (`My_Campus`) and goes through all six visible nodes of Gérard's first
@@ -660,6 +661,10 @@ On macOS Metal, the replay entered the residence and used the original
 W and mouse bindings to climb the stairs and approach the governor.
 A left mouse click selected `FortFrance_Mayor` and displayed the
 `First time` node of `Common_Mayor.c`.
+A second replay accepted the original responses through `Sharlie_1`.
+The dialogue-exit callback then finished the guard and officer setup.
+The residence sequence reaches `MainHeroFightModeOff`, which still needs
+the original animated `ChangeFightMode` character command.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the
