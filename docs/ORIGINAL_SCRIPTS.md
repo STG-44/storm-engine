@@ -686,6 +686,10 @@ renders the prison after the loading image and fade have cleared.
 The original daily AI also encountered a missing travel route from
 SanAndres in a separate replay. Its diagnostics retained the source
 locations, and the prison fade still finished.
+The posted second stage of `WorldSituationsUpdate` has the isolated
+loading budget for generating Tortuga's guard captains and equipment.
+The macOS replay passes that stage and reaches Puancie's original
+`Puancie_Jail` conversation in the cell.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the

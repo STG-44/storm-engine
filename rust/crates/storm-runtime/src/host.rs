@@ -630,6 +630,11 @@ impl Host for NativeHost {
                 message.and_then(|message| message.values().first()),
                 Some(storm_core::Value::String(quest)) if quest.eq_ignore_ascii_case("Sharlie_Start")
             ),
+            // The posted daily guard stage regenerates Tortuga's captains and equipment.
+            ("evsituationsupdate", "worldsituationsupdate") => matches!(
+                message.and_then(|message| message.values().first()),
+                Some(storm_core::Value::Long(2))
+            ),
             _ => false,
         };
         loading.then_some(crate::config::GAME_LOADING_INSTRUCTIONS)

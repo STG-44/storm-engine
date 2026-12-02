@@ -2536,6 +2536,7 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
         #event_handler("DialogEvent", "ProcessDialogEvent");
         #event_handler("evntDialogExit", "QuestDialogExitProcedure");
         #event_handler("LAi_event_Character_TemplateComplite", "LAi_Character_TemplateComplite_Event");
+        #event_handler("EvSituationsUpdate", "WorldSituationsUpdate");
         #event_handler("arm", "Arm");
         bool armed;
         void Busy() {
@@ -2548,12 +2549,18 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
             Trace("dialogue done");
             PostEvent("LAi_event_Character_TemplateComplite", 1);
             PostEvent("evntDialogExit", 1, "l", 75);
+            PostEvent("EvSituationsUpdate", 1, "l", 2);
         }
         void LAi_Character_TemplateComplite_Event() { Busy(); Trace("task done"); }
         void QuestDialogExitProcedure() {
             int characterIndex = GetEventData();
             for (int i=0; i<12; i++) Busy();
             Trace("dialogue exit=" + characterIndex);
+        }
+        void WorldSituationsUpdate() {
+            int step = GetEventData();
+            for (int i=0; i<12; i++) Busy();
+            Trace("world update=" + step);
         }
         void Arm() { armed = true; }
         void Tick() { if (armed) Busy(); }
@@ -2565,6 +2572,16 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
     engine.frame(0)?;
     engine.emit_event("DialogEvent", &mut Message::new("", vec![])?)?;
     engine.frame(1)?;
+    engine.frame(1)?;
+    assert_eq!(
+        storm_script::Host::event_handler_instructions(
+            &engine.host,
+            "evsituationsupdate",
+            "worldsituationsupdate",
+            Some(&Message::new("l", vec![storm_core::Value::Long(3)])?),
+        ),
+        None
+    );
     engine.emit_event("arm", &mut Message::new("", vec![])?)?;
     let error = engine.frame(0).expect_err("normal frame instruction limit");
     let error = format!("{error:#}");
@@ -2578,7 +2595,8 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
             "script:main done",
             "script:dialogue done",
             "script:task done",
-            "script:dialogue exit=75"
+            "script:dialogue exit=75",
+            "script:world update=2"
         ]
     );
     engine.shutdown()?;
