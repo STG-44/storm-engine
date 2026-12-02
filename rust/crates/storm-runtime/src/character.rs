@@ -158,6 +158,7 @@ impl Characters {
                     fight_unarmed: false,
                     fighting: false,
                     in_dialog: false,
+                    dialogue_pressed: false,
                     active_seconds: 0.0,
                     contact_time: 0.0,
                 })))))
@@ -271,6 +272,35 @@ impl Characters {
         Some((detector::EXIT, message))
     }
 
+    pub(crate) fn update_dialogue_action(
+        &self,
+        location: EntityId,
+        manager: &EntityManager,
+        activated: bool,
+    ) -> Result<Option<(EntityId, EntityId)>> {
+        let Some(player) = manager.first_id("Player") else {
+            return Ok(None);
+        };
+        let rooms = self.0.rooms.borrow();
+        let Some(actor) = rooms
+            .get(&location.raw())
+            .and_then(|room| room.actors().find(|(id, _)| *id == player))
+            .and_then(|(_, actor)| actor.upgrade())
+        else {
+            return Ok(None);
+        };
+        let mut actor = actor.try_borrow_mut()?;
+        let enabled = matches!(actor.task, Task::None) && !actor.fighting && actor.published;
+        // Player::Update resolves the action recorded by the preceding character update.
+        let pending = std::mem::replace(&mut actor.dialogue_pressed, enabled && activated);
+        if pending && enabled {
+            return Ok(actor
+                .dialogue_target(manager)
+                .map(|target| (target, player)));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn clear_detector_exits(&self, actor: EntityId) {
         self.0.detector_exits.borrow_mut().remove(&actor.raw());
     }
@@ -364,6 +394,7 @@ struct Actor {
     fight_unarmed: bool,
     fighting: bool,
     in_dialog: bool,
+    dialogue_pressed: bool,
     active_seconds: f64,
     contact_time: f32,
 }
@@ -472,22 +503,20 @@ impl Actor {
         true
     }
 
-    fn dialog_character(&self, context: &EntityMessage<'_>) -> u32 {
+    fn dialogue_target(&self, manager: &EntityManager) -> Option<EntityId> {
         if self.fighting || !self.published {
-            return u32::MAX;
+            return None;
         }
         let (sin, cos) = self.pose.angle.sin_cos();
         let field_of_view = 15.0_f32.to_radians().cos();
-        let characters = self.characters.roster();
-        characters
-            .iter()
-            .filter_map(|(&raw, view)| {
-                let id = EntityId::from_raw(raw);
-                if id == self.id
-                    || view.location != self.location
-                    || view.fighting
-                    || !context.manager.is_valid(id)
-                {
+        let roster = self.characters.roster();
+        self.characters
+            .location_actors(self.location)?
+            .into_iter()
+            .filter(|id| *id != self.id && manager.is_valid(*id))
+            .filter_map(|id| {
+                let view = roster.get(&id.raw())?;
+                if view.fighting {
                     return None;
                 }
                 let [dx, dy, dz] =
@@ -506,10 +535,7 @@ impl Actor {
                 (facing >= field_of_view).then_some((distance / facing, id))
             })
             .min_by(|(a, _), (b, _)| a.total_cmp(b))
-            .and_then(|(_, id)| context.manager.attribute_root(id))
-            .map_or(u32::MAX, |root| {
-                context.store.as_dword(root, Some("index"), u32::MAX)
-            })
+            .map(|(_, id)| id)
     }
 
     fn models(&self) -> Result<&Models> {
@@ -1271,7 +1297,15 @@ impl Actor {
                 }
                 "setfightmode" => self.set_fight_mode(message.long()? != 0),
                 "isfightmode" | "checkfightmode" => self.fighting,
-                "finddialogcharacter" => return Ok(u64::from(self.dialog_character(context))),
+                "finddialogcharacter" => {
+                    let index = self
+                        .dialogue_target(context.manager)
+                        .and_then(|target| context.manager.attribute_root(target))
+                        .map_or(u32::MAX, |root| {
+                            context.store.as_dword(root, Some("index"), u32::MAX)
+                        });
+                    return Ok(u64::from(index));
+                }
                 "indialog" => {
                     self.in_dialog = message.long()? != 0;
                     self.publish_view();

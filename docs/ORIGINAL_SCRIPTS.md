@@ -648,8 +648,18 @@ Location model references can resolve an authored sibling such as
 `..\\inside_back` within `RESOURCE/models`.
 In the macOS replay, Charles was placed at the authored gate of the
 governor's residence after the tour. The original left mouse binding
-then started the transition to `FortFrance_townhall`. Loading reached
-the room's light placement script, which still requires message 30128.
+starts the transition to `FortFrance_townhall`. The fade completes
+after the unchanged location script places the room's 28 candle lights.
+
+The native player samples the configured `ChrAction` binding and resolves
+the pending click on the next character update. Manual dialogue and
+`FindDialogCharacter` share the original three-unit search and facing
+cone. The player emits `dlgReady` with the selected character index and
+then the player index. Scripted tasks and combat suspend this action.
+On macOS Metal, the replay entered the residence and used the original
+W and mouse bindings to climb the stairs and approach the governor.
+A left mouse click selected `FortFrance_Mayor` and displayed the
+`First time` node of `Common_Mayor.c`.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the

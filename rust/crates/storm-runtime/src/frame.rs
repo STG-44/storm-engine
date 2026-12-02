@@ -403,6 +403,7 @@ impl Engine {
             &mut self.host,
             self.limits,
         )?;
+        let mut dialogue_activated = self.host.controls.activated("ChrAction");
         let mut remaining = delta;
         loop {
             if !self.host.entities.is_valid(location) {
@@ -425,6 +426,31 @@ impl Engine {
                 }
                 self.runtime
                     .emit(event.name, &mut event.message, &mut self.host, self.limits)?;
+            }
+            if step > 0
+                && self.host.entities.is_valid(location)
+                && let Some((target, player)) = characters.update_dialogue_action(
+                    location,
+                    &self.host.entities,
+                    std::mem::take(&mut dialogue_activated),
+                )?
+            {
+                let world = storm_script::Host::world(&self.host);
+                let indices = world.read(|store| {
+                    [target, player].map(|id| {
+                        let root = self.host.entities.attribute_root(id)?;
+                        let index = store.as_dword(root, Some("index"), u32::MAX) as i32;
+                        (index >= 0).then_some(index)
+                    })
+                })?;
+                if let [Some(target), Some(player)] = indices {
+                    let mut message = Message::new(
+                        "ll",
+                        vec![MessageValue::Long(target), MessageValue::Long(player)],
+                    )?;
+                    self.runtime
+                        .emit("dlgReady", &mut message, &mut self.host, self.limits)?;
+                }
             }
             if remaining <= 100 {
                 break;

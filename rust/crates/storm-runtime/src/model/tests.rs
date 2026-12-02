@@ -1030,6 +1030,91 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
 }
 
 #[test]
+fn native_player_action_emits_dialogue_indices_once_for_the_facing_character() -> Result<()> {
+    let files = quay_fixture()?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, visitor, bystander;
+        #event_handler("dlgReady", "StartConversation");
+        #event_handler("fight", "Fight");
+        #event_handler("stand", "Stand");
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            CreateEntity(&player, "Player");
+            player.index = 0;
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lffff", 30211, 3.0, 0.0, 3.0, 0.0);
+            CreateEntity(&visitor, "NPCharacter");
+            visitor.index = 21;
+            SendMessage(visitor, "lss", 30200, "hero", "hero");
+            SendMessage(visitor, "lffff", 30211, 3.0, 0.0, 5.0, 0.0);
+            CreateEntity(&bystander, "NPCharacter");
+            bystander.index = 22;
+            SendMessage(bystander, "lss", 30200, "hero", "hero");
+            SendMessage(bystander, "lffff", 30211, 4.5, 0.0, 3.0, 0.0);
+            MapControl(CreateControl("ChrAction"),1);
+        }
+        void StartConversation() {
+            int speaker = GetEventData();
+            int initiator = GetEventData();
+            Trace("dialogue=" + speaker + "/" + initiator);
+        }
+        void Fight() {
+            SendMessage(player, "lsl", 30373, "SetFightWOWeapon", true);
+            SendMessage(player, "lsl", 30373, "SetFightMode", true);
+        }
+        void Stand() { SendMessage(player, "lsl", 30373, "SetFightMode", false); }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::new()));
+    let log = trace.clone();
+    host.set_trace_sink(move |line| {
+        log.borrow_mut().push(line.to_owned());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models)?;
+    engine.frame(16)?;
+    let click = |engine: &mut crate::Engine, pressed| {
+        engine.control_input(crate::ControlInput::Button { code: 1, pressed });
+    };
+    click(&mut engine, true);
+    engine.frame(16)?;
+    assert!(trace.borrow().is_empty());
+    engine.frame(16)?;
+    assert!(trace.borrow().is_empty());
+    engine.frame(16)?;
+    assert_eq!(&*trace.borrow(), &["dialogue=21/0"]);
+    engine.frame(250)?;
+    assert_eq!(trace.borrow().len(), 1);
+
+    click(&mut engine, false);
+    engine.frame(16)?;
+    click(&mut engine, true);
+    engine.frame(16)?;
+    engine.frame(16)?;
+    engine.emit_event("fight", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    engine.emit_event("stand", &mut Message::new("", vec![])?)?;
+    engine.frame(16)?;
+    assert_eq!(trace.borrow().len(), 1);
+
+    click(&mut engine, false);
+    engine.frame(16)?;
+    click(&mut engine, true);
+    engine.frame(16)?;
+    engine.frame(250)?;
+    assert_eq!(&*trace.borrow(), &["dialogue=21/0", "dialogue=21/0"]);
+    Ok(())
+}
+
+#[test]
 fn native_character_contact_pushes_characters_without_leaving_the_walk_patch() -> Result<()> {
     let files = quay_fixture()?;
     std::fs::write(
