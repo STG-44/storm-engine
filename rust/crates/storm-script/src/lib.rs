@@ -597,7 +597,7 @@ impl Program {
                             .pop()
                             .context("script target stack underflow")?
                             .variable
-                            .value()?;
+                            .value();
                         let segment = |access: &Access| -> Result<_> {
                             Ok(match access {
                                 Access::Literal(s) => (s.clone(), false),
@@ -618,20 +618,45 @@ impl Program {
                                 }
                             })
                         };
-                        let base = base.resolved()?;
-                        let attribute = if read && matches!(base, Value::AReference(None)) {
-                            Err(objects::MissingAttribute(None).into())
-                        } else if read
-                            && path
-                                .iter()
-                                .any(|access| matches!(access, Access::Dynamic(_)))
-                        {
-                            path.iter().try_fold(base.attributes()?, |parent, access| {
-                                parent.walk(&[segment(access)?], false)
-                            })
-                        } else {
-                            let segments = path.iter().map(segment).collect::<Result<Vec<_>>>()?;
-                            base.attributes()?.walk(&segments, !read)
+                        let attribute = match base {
+                            Ok(Value::AReference(None)) if read => {
+                                Err(objects::MissingAttribute(None).into())
+                            }
+                            Err(error)
+                                if matches!(
+                                    error.downcast_ref::<objects::ReferenceFault>(),
+                                    Some(objects::ReferenceFault::Unbound)
+                                ) =>
+                            {
+                                match mode {
+                                    AttributeMode::Read => {
+                                        Err(objects::MissingAttribute(None).into())
+                                    }
+                                    AttributeMode::Write => {
+                                        Err(objects::ReferenceFault::UnboundAssignment.into())
+                                    }
+                                    AttributeMode::Bind => Err(error),
+                                }
+                            }
+                            Ok(Value::AReference(None)) if matches!(mode, AttributeMode::Write) => {
+                                Err(objects::ReferenceFault::UnboundAssignment.into())
+                            }
+                            Ok(base)
+                                if read
+                                    && path
+                                        .iter()
+                                        .any(|access| matches!(access, Access::Dynamic(_))) =>
+                            {
+                                path.iter().try_fold(base.attributes()?, |parent, access| {
+                                    parent.walk(&[segment(access)?], false)
+                                })
+                            }
+                            Ok(base) => {
+                                let segments =
+                                    path.iter().map(segment).collect::<Result<Vec<_>>>()?;
+                                base.attributes()?.walk(&segments, !read)
+                            }
+                            Err(error) => Err(error),
                         };
                         stack.push(match attribute {
                             Ok(attribute) if read => Value::String(attribute.value()?),
@@ -745,8 +770,7 @@ impl Program {
                         };
                         let result = match self.invoke(callee, &args, execution, depth + 1) {
                             Err(error)
-                                if *site == CallSite::Statement
-                                    && error.is::<storage::ArrayIndexFault>() =>
+                                if *site == CallSite::Statement && script_call_aborted(&error) =>
                             {
                                 // BC_CallFunction restores the caller after an
                                 // aborted callee. A statement needs no return value.
@@ -808,6 +832,14 @@ impl Program {
             }
         }
     }
+}
+
+fn script_call_aborted(error: &anyhow::Error) -> bool {
+    error.is::<storage::ArrayIndexFault>()
+        || matches!(
+            error.downcast_ref::<objects::ReferenceFault>(),
+            Some(objects::ReferenceFault::UnboundAssignment)
+        )
 }
 
 #[cfg(test)]

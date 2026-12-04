@@ -25,18 +25,19 @@ fn run(source: &str) -> Result<Value> {
     Program::compile(source)?.call("main", &[], &mut (), Limits::default())
 }
 
+#[derive(Default)]
+struct Diagnostics(Vec<String>);
+impl Host for Diagnostics {
+    fn call(&mut self, name: &str, arguments: &[Value]) -> Result<Value> {
+        ().call(name, arguments)
+    }
+    fn script_diagnostic(&mut self, message: &str) {
+        self.0.push(message.to_owned());
+    }
+}
+
 #[test]
 fn absent_attribute_reads_report_the_source_and_push_the_native_error_string() -> Result<()> {
-    #[derive(Default)]
-    struct Diagnostics(Vec<String>);
-    impl Host for Diagnostics {
-        fn call(&mut self, name: &str, arguments: &[Value]) -> Result<Value> {
-            ().call(name, arguments)
-        }
-        fn script_diagnostic(&mut self, message: &str) {
-            self.0.push(message.to_owned());
-        }
-    }
     let program = Program::compile(
         r#"
         string Main() {
@@ -63,6 +64,46 @@ fn absent_attribute_reads_report_the_source_and_push_the_native_error_string() -
     assert!(host.0[0].contains("main") && host.0[0].ends_with("missing attribute: t1"));
     assert!(host.0[1].ends_with("missing attribute: absent"));
     assert!(host.0[2].ends_with("null attribute pointer"));
+    Ok(())
+}
+
+#[test]
+fn assignment_through_an_unbound_argument_aborts_the_callee_and_resumes_the_statement_caller()
+-> Result<()> {
+    let program = Program::compile(
+        r#"
+        int changes;
+        void SetActor(aref character) {
+            character.chr_ai.type = "actor";
+            changes += 1;
+        }
+        void GoToExit(aref character) { character.chr_ai.target = "exit"; }
+        string Main() {
+            object governor;
+            ref unset;
+            aref actor;
+            makearef(actor, governor);
+            SetActor(unset);
+            SetActor(actor);
+            GoToExit(actor);
+            if (changes != 1) return "bad count";
+            return governor.chr_ai.type + "|" + governor.chr_ai.target;
+        }
+        ref Retired() { int cell; ref alias; makeref(alias, cell); return alias; }
+        void Expired() { ref alias; alias = Retired(); SetActor(alias); }
+        "#,
+    )?;
+    let mut host = Diagnostics::default();
+    let limits = Limits::default();
+    assert_eq!(
+        program.call("Main", &[], &mut host, limits)?,
+        Value::String("actor|exit".into())
+    );
+    assert_eq!(host.0.len(), 1);
+    assert!(host.0[0].contains("setactor") && host.0[0].contains("unbound script reference"));
+    let expired = program.call("Expired", &[], &mut host, limits).unwrap_err();
+    assert!(format!("{expired:#}").contains("expired ref"));
+    assert_eq!(host.0.len(), 1);
     Ok(())
 }
 

@@ -159,6 +159,9 @@ and uses scientific notation for decimal exponents outside −4 through 15.
 Missing attribute reads report the script source and push the original
 `"error"` string. This applies to both fixed names and dynamic paths,
 and the read leaves the missing attribute absent.
+An attribute assignment through an unbound script reference aborts the
+current function with a source diagnostic. The caller resumes after a
+standalone call, and the event dispatcher can run subsequent handlers.
 
 Configured startup connects `script_libriary_test` to the original range,
 clamp and degree-conversion operations. The portable performance counter
@@ -690,6 +693,14 @@ The posted second stage of `WorldSituationsUpdate` has the isolated
 loading budget for generating Tortuga's guard captains and equipment.
 The macOS replay passes that stage and reaches Puancie's original
 `Puancie_Jail` conversation in the cell.
+The replay used Return to advance through all pages. The final node's
+unbound argument to `LAi_SetActorType` raised a diagnostic and the dialogue
+continued to `LAi_ActorGoToLocation`. `Sharlie_GoFromPrison` then set the
+pardon flags and reloaded the location with Charles outside his cell
+at the authored `goto23` locator.
+Charles walked the prison corridor with W and mouse input, accepted the
+guard's `First_protector` dialogue, and clicked the exit. The original
+script then requested the Saint-Pierre street reload.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the

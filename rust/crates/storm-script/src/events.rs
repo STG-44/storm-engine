@@ -450,7 +450,7 @@ impl Program {
                     }
                 }
                 // ProcessEvent moves on after an aborted script handler.
-                Err(error) if error.is::<crate::storage::ArrayIndexFault>() => {
+                Err(error) if crate::script_call_aborted(&error) => {
                     execution.host.script_diagnostic(&format!("{error:#}"));
                     result = None;
                 }

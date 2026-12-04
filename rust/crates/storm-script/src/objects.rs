@@ -26,6 +26,23 @@ impl std::fmt::Display for MissingAttribute {
 
 impl std::error::Error for MissingAttribute {}
 
+#[derive(Debug)]
+pub(crate) enum ReferenceFault {
+    Unbound,
+    UnboundAssignment,
+}
+
+impl std::fmt::Display for ReferenceFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unbound => "unbound script reference",
+            Self::UnboundAssignment => "attribute assignment through an unbound script reference",
+        })
+    }
+}
+
+impl std::error::Error for ReferenceFault {}
+
 #[derive(Clone, Default)]
 pub struct World(Rc<Storage>);
 #[derive(Default)]
@@ -476,12 +493,7 @@ impl Variable {
                 .try_borrow()
                 .context("reentrant variable access")?
             {
-                Value::Reference(reference) => Some(
-                    reference
-                        .0
-                        .upgrade()
-                        .context("uninitialized or expired ref")?,
-                ),
+                Value::Reference(reference) => Some(reference.target()?.0),
                 _ => None,
             };
             if let Some(next) = next {
@@ -562,9 +574,16 @@ impl Variable {
 }
 
 impl Reference {
+    fn target(&self) -> Result<Variable> {
+        match self.0.upgrade() {
+            Some(value) => Ok(Variable(value)),
+            None if self.0.ptr_eq(&Weak::new()) => Err(ReferenceFault::Unbound.into()),
+            None => bail!("expired ref"),
+        }
+    }
+
     pub(crate) fn set_entity(&self, entity: EntityId) -> Result<()> {
-        let variable =
-            Variable(self.0.upgrade().context("uninitialized or expired ref")?).resolved()?;
+        let variable = self.target()?.resolved()?;
         let mut value = variable
             .0
             .try_borrow_mut()
@@ -580,10 +599,10 @@ impl Reference {
         Ok(())
     }
     pub(crate) fn value(&self) -> Result<Value> {
-        Variable(self.0.upgrade().context("uninitialized or expired ref")?).value()
+        self.target()?.value()
     }
     pub(crate) fn store(&self, value: Value) -> Result<()> {
-        Variable(self.0.upgrade().context("uninitialized or expired ref")?).assign(value, false)?;
+        self.target()?.assign(value, false)?;
         Ok(())
     }
     pub(crate) fn convert(&self, kind: Type) -> Result<Value> {
