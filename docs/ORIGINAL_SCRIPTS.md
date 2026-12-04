@@ -705,6 +705,11 @@ guard's `First_protector` dialogue, and clicked the exit. The original
 loader used `atan2` to set harbor ship headings. The fade cleared with
 Charles back on the Saint-Pierre street at the authored `reload_jail`
 locator.
+The next replay uses W and mouse input to reach the Maltese base's
+`reloadPr1` entrance. The original start-fade handler uses the loading
+instruction budget for `LocAi_Release` and finishes unloading Saint-Pierre.
+The destination's lights then request the lantern fly effect through
+`AddFlys`.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the

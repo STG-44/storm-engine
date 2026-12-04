@@ -622,6 +622,7 @@ impl Host for NativeHost {
         }
         let loading = match (event, function) {
             ("frame", "main_start" | "newgame_continue")
+            | ("faderevent_startfade", "reloadstartfade")
             | ("faderevent_endfade", "reloadendfade")
             | ("eventloadlocation", "dodeletefakelocation")
             // Quest callbacks on dialogue exit can generate a whole group of equipped actors.

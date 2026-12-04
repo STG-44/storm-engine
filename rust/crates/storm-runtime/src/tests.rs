@@ -2537,6 +2537,7 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
         #event_handler("evntDialogExit", "QuestDialogExitProcedure");
         #event_handler("LAi_event_Character_TemplateComplite", "LAi_Character_TemplateComplite_Event");
         #event_handler("EvSituationsUpdate", "WorldSituationsUpdate");
+        #event_handler("FaderEvent_StartFade", "ReloadStartFade");
         #event_handler("arm", "Arm");
         bool armed;
         void Busy() {
@@ -2550,6 +2551,7 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
             PostEvent("LAi_event_Character_TemplateComplite", 1);
             PostEvent("evntDialogExit", 1, "l", 75);
             PostEvent("EvSituationsUpdate", 1, "l", 2);
+            PostEvent("FaderEvent_StartFade", 1);
         }
         void LAi_Character_TemplateComplite_Event() { Busy(); Trace("task done"); }
         void QuestDialogExitProcedure() {
@@ -2561,6 +2563,10 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
             int step = GetEventData();
             for (int i=0; i<12; i++) Busy();
             Trace("world update=" + step);
+        }
+        void ReloadStartFade() {
+            for (int i=0; i<12; i++) Busy();
+            Trace("scene unloaded");
         }
         void Arm() { armed = true; }
         void Tick() { if (armed) Busy(); }
@@ -2596,7 +2602,8 @@ fn configured_story_actions_have_more_fuel_without_widening_frame_handlers() -> 
             "script:dialogue done",
             "script:task done",
             "script:dialogue exit=75",
-            "script:world update=2"
+            "script:world update=2",
+            "script:scene unloaded"
         ]
     );
     engine.shutdown()?;
