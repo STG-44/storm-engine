@@ -110,6 +110,27 @@ fn abs_preserves_the_integer_and_float_result_types() -> Result<()> {
 }
 
 #[test]
+fn atan2_uses_native_argument_order_and_converts_the_second_operand() -> Result<()> {
+    assert_eq!(
+        eval("float", r#"atan2(1, "-1")"#)?,
+        Value::Float(std::f32::consts::FRAC_PI_4 * 3.0)
+    );
+    assert_eq!(
+        eval("float", "atan2(-0.0, -1)")?,
+        Value::Float(-std::f32::consts::PI)
+    );
+    assert!(eval("float", r#"atan2("1", 1)"#).is_err());
+    let program = Program::compile(
+        "float Main() { int x = -3; ref axis; makeref(axis, x); atan2(1, axis); return x / 2; }",
+    )?;
+    assert_eq!(
+        program.call("Main", &[], &mut (), Limits::default())?,
+        Value::Float(-1.5)
+    );
+    Ok(())
+}
+
+#[test]
 fn startup_math_and_color_builtins_use_original_numeric_types() -> Result<()> {
     let program = Program::compile(
         "float Wave(int n){return sin(n);} float Wind(float n){return cos(n);} int IntegerRoot(){return sqrt(12);} float Root(float n){return sqrt(n);}

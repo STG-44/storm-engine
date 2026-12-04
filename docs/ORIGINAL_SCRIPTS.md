@@ -153,6 +153,8 @@ Invalid ranges return an empty string. A range that splits a UTF-8
 character also returns empty so the VM keeps valid text. `Pow` converts
 both operands to floats before exponentiation, including the integer
 precision argument in the original interface's `FloatToString`.
+`Atan2` preserves the order of the original operands and the second
+operand's float conversion, including writes through a script ref.
 Appending a float to a script string uses the original `DATA::Plus`
 format. It keeps the shortest round-trip representation of the float
 and uses scientific notation for decimal exponents outside −4 through 15.
@@ -700,7 +702,9 @@ pardon flags and reloaded the location with Charles outside his cell
 at the authored `goto23` locator.
 Charles walked the prison corridor with W and mouse input, accepted the
 guard's `First_protector` dialogue, and clicked the exit. The original
-script then requested the Saint-Pierre street reload.
+loader used `atan2` to set harbor ship headings. The fade cleared with
+Charles back on the Saint-Pierre street at the authored `reload_jail`
+locator.
 
 An additional replay forced the original monk generation branch to
 access `RealShips[1000]` in a table of 900 entries. The VM reported the

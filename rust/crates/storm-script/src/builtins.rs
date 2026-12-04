@@ -8,7 +8,7 @@ pub(crate) fn implemented_arity(name: &str) -> Option<usize> {
         | "makefloat" | "getarraysize" | "getattributesnum" | "getattributename"
         | "getattributevalue" | "testref" => 1,
         "getsymbol" | "and" | "or" | "shl" | "shr" | "pow" | "setarraysize" | "checkattribute"
-        | "deleteattribute" | "copyattributes" | "getattributen" => 2,
+        | "deleteattribute" | "copyattributes" | "getattributen" | "atan2" => 2,
         "strcut" | "findsubstr" => 3,
         "argb" => 4,
         _ => {
@@ -43,21 +43,20 @@ pub(crate) fn call(name: &str, arguments: &[Value]) -> Result<Value> {
         return Ok(Value::Int(packed));
     }
     if name == "pow" {
-        let number = |arg: &Value| -> Result<f64> {
-            let converted = if let Value::Reference(reference) = arg {
-                reference.convert(Type::Float)?
-            } else {
-                arg.resolved()?.convert(Type::Float)?
-            };
-            let Value::Float(value) = converted else {
-                unreachable!()
-            };
-            Ok(f64::from(value))
-        };
         // The native stack converts the exponent before the base.
-        let exponent = number(&arguments[1])?;
-        let base = number(&arguments[0])?;
+        let exponent = float_argument(&arguments[1])?;
+        let base = float_argument(&arguments[0])?;
         return Ok(Value::Float(base.powf(exponent) as f32));
+    }
+    if name == "atan2" {
+        // FUNC_ATAN2 checks the first value's type and converts the second.
+        let y = match arguments[0] {
+            Value::Int(value) => value as f32,
+            Value::Float(value) => value,
+            _ => anyhow::bail!("atan2 requires an integer or float first argument"),
+        };
+        let x = float_argument(&arguments[1])?;
+        return Ok(Value::Float(f64::from(y).atan2(x) as f32));
     }
     let value = arguments[0].resolved();
     if name == "testref" {
@@ -229,4 +228,16 @@ pub(crate) fn call(name: &str, arguments: &[Value]) -> Result<Value> {
     }
     let argument = arguments.get(1).map(Value::resolved).transpose()?;
     attribute.builtin(name, argument.as_ref())
+}
+
+fn float_argument(argument: &Value) -> Result<f64> {
+    let converted = if let Value::Reference(reference) = argument {
+        reference.convert(Type::Float)?
+    } else {
+        argument.resolved()?.convert(Type::Float)?
+    };
+    let Value::Float(value) = converted else {
+        unreachable!()
+    };
+    Ok(f64::from(value))
 }
