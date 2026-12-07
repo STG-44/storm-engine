@@ -48,6 +48,7 @@ pub struct NativeHost {
     pub(crate) seas: Option<crate::sea::Seas>,
     pub(crate) grass: Option<crate::grass::Grass>,
     pub(crate) animals: Option<crate::animals::Animals>,
+    pub(crate) location_effects: Option<crate::location::effects::Effects>,
     pub(crate) location_collisions: Option<crate::location::LocationCollisions>,
     pub(crate) location_navigation: Option<crate::location::LocationNavigation>,
     pub(crate) location_cameras: Option<crate::location_camera::Cameras>,
@@ -105,6 +106,7 @@ impl NativeHost {
             back_scenes: None,
             seas: None,
             animals: None,
+            location_effects: None,
             grass: None,
             location_collisions: None,
             location_navigation: None,
@@ -209,6 +211,11 @@ impl NativeHost {
     }
     pub fn sea_draw(&self) -> Option<crate::sea::Surface> {
         self.seas.as_ref()?.draw()
+    }
+
+    pub fn lamp_flies_draw(&self) -> Option<storm_render::model::LampFlyDraw> {
+        let effects = self.location_effects.as_ref()?;
+        effects.draw(self.entities.first_id("LocationEffects")?)
     }
     pub fn rain_draws(&self) -> Vec<storm_render::model::RainDraw> {
         self.rain

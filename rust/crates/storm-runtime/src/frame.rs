@@ -617,6 +617,9 @@ impl Engine {
             .authored_camera()
             .and_then(|camera| camera.native_pose())
             .map(|(position, _)| position);
+        if let Some(effects) = &self.host.location_effects {
+            effects.set_camera(camera_position.unwrap_or_default());
+        }
         if let Some(grass) = &self.host.grass
             && let Some(position) = camera_position
         {

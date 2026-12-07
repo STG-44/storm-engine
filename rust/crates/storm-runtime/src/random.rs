@@ -3,7 +3,7 @@ use anyhow::{Result, bail, ensure};
 use std::time::{SystemTime, UNIX_EPOCH};
 use storm_script::Value;
 
-const RAND_MAX: u32 = 0x7fff;
+pub(crate) const RAND_MAX: u32 = 0x7fff;
 
 pub(crate) struct Random {
     state: u32,

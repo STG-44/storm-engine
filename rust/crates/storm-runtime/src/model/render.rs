@@ -4,8 +4,9 @@ use storm_render::{
     Frame, Gpu,
     model::{
         AstronomyRenderer, Atmosphere, CelestialDraw, CoastFoamDraw, CoastFoamRenderer,
-        LightningDraw, MAX_CONFIGURED_SCENES, ModelScene, OceanRenderer, OrbitCamera, RainDraw,
-        RainRenderer, SailWind, SkyDraw, SkyRenderer, SunDraw, SunRenderer, native_model_matrix,
+        LampFlyDraw, LampFlyRenderer, LightningDraw, MAX_CONFIGURED_SCENES, ModelScene,
+        OceanRenderer, OrbitCamera, RainDraw, RainRenderer, SailWind, SkyDraw, SkyRenderer,
+        SunDraw, SunRenderer, native_model_matrix,
     },
 };
 
@@ -26,6 +27,7 @@ pub struct ModelScenes {
     lightning: Option<SunRenderer>,
     astronomy: Option<AstronomyRenderer>,
     sky: Option<SkyRenderer>,
+    lamp_flies: Option<LampFlyRenderer>,
 }
 #[derive(Default)]
 pub struct AtmosphereDraws<'a> {
@@ -35,6 +37,7 @@ pub struct AtmosphereDraws<'a> {
     pub lightning: &'a [LightningDraw],
     pub astronomy: &'a [CelestialDraw],
     pub sky: Option<&'a SkyDraw>,
+    pub lamp_flies: Option<&'a LampFlyDraw>,
 }
 struct Owner {
     id: u64,
@@ -91,6 +94,7 @@ impl ModelScenes {
             lightning: None,
             astronomy: None,
             sky: None,
+            lamp_flies: None,
         }
     }
     pub fn cached(&self) -> usize {
@@ -384,6 +388,7 @@ impl ModelScenes {
             lightning,
             astronomy,
             sky,
+            lamp_flies,
         }: AtmosphereDraws<'_>,
     ) -> Result<()> {
         let water_view = sea
@@ -448,6 +453,13 @@ impl ModelScenes {
                 draw,
             )
         });
+        let lamp_flies = lamp_flies.map(|draw| {
+            (
+                self.lamp_flies
+                    .get_or_insert_with(|| LampFlyRenderer::new(gpu, self.format)),
+                draw,
+            )
+        });
         ModelScene::draw_configured_with_atmosphere(
             &mut self.scenes[..self.active],
             gpu,
@@ -467,6 +479,7 @@ impl ModelScenes {
                 lightning,
                 astronomy,
                 sky,
+                lamp_flies,
             },
         )
     }

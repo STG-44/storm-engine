@@ -1,5 +1,66 @@
 use super::*;
+use anyhow::Context;
 use std::sync::Arc;
+
+#[test]
+fn location_fly_messages_animate_authored_lamps_and_clear_with_the_location() -> Result<()> {
+    let temp = Temporary::new()?;
+    let effects = temp.0.join("RESOURCE/Textures/LocEfx");
+    std::fs::create_dir_all(&effects)?;
+    let mut atlas = [0u32, 4, 1, 1, 26, 8].map(u32::to_le_bytes).concat();
+    atlas.extend([0xff; 8]);
+    std::fs::write(effects.join("firefly.tga.tx"), atlas)?;
+    std::fs::write(temp.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        temp.0.join("main.c"),
+        r#"
+        object loc;
+        #event_handler("clear_flys", "ClearFlys");
+        #event_handler("replace_location", "ReplaceLocation");
+        #event_handler("clear_lights", "ClearLights");
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(&loc, "lsfff", 30155, "AddFlys", 0.0, 0.0, 0.0);
+            SendMessage(&loc, "lsfff", 30155, "AddFlys", 100.0, 0.0, 0.0);
+        }
+        void ClearLights() { SendMessage(&loc, "ls", 30155, "DelAllLights"); }
+        void ClearFlys() { SendMessage(&loc, "ls", 30155, "DelFlys"); }
+        void ReplaceLocation() {
+            SendMessage(&loc, "lsfff", 30155, "AddFlys", 0.0, 0.0, 0.0);
+            DeleteClass(&loc);
+            CreateEntity(&loc, "location");
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&temp.0)?;
+    let trace = Trace::default();
+    let mut engine = Startup::load(&game)?.engine(&game, ScriptEncoding::Utf8, host(&trace)?)?;
+    engine.frame(0)?;
+    let initial = engine
+        .host
+        .lamp_flies_draw()
+        .context("initial lamp swarm")?;
+    assert!((1..=8).contains(&initial.sprites.len()));
+    assert_eq!(initial.texture.header.width, 4);
+    assert!(initial.sprites.iter().all(|fly| {
+        fly.alpha == 1.0 && fly.frame < 4 && glam::Vec3::from_array(fly.position).length() < 1.03
+    }));
+    engine.emit_event("clear_lights", &mut Message::new("", Vec::new())?)?;
+    engine.frame(75)?;
+    let animated = engine
+        .host
+        .lamp_flies_draw()
+        .context("animated lamp swarm")?;
+    assert_eq!(initial.sprites.len(), animated.sprites.len());
+    assert_ne!(initial.sprites[0].position, animated.sprites[0].position);
+    assert_ne!(initial.sprites[0].angle, animated.sprites[0].angle);
+    engine.emit_event("clear_flys", &mut Message::new("", Vec::new())?)?;
+    assert!(engine.host.lamp_flies_draw().is_none());
+    engine.emit_event("replace_location", &mut Message::new("", Vec::new())?)?;
+    engine.frame(75)?;
+    assert!(engine.host.lamp_flies_draw().is_none());
+    Ok(())
+}
 
 #[test]
 fn configured_weather_applies_settings_and_emits_native_midnight_updates() -> Result<()> {

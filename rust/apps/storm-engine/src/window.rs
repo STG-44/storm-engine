@@ -304,6 +304,7 @@ impl Application<'_> {
                     lightning: self.engine.host.lightning_draws(),
                     astronomy: self.engine.host.astronomy_draws(),
                     sky: self.engine.host.sky_draw(),
+                    lamp_flies: self.engine.host.lamp_flies_draw(),
                 };
                 if let Some(progress) = self.engine.host.loading_progress() {
                     surface.capture_scene(&frame)?;

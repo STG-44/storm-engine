@@ -21,6 +21,7 @@ use storm_formats::{
 
 mod collision;
 mod eagle;
+pub(crate) mod effects;
 pub(crate) mod lights;
 mod rats;
 pub(crate) mod walk;
@@ -152,6 +153,7 @@ pub(crate) fn register(
             grass: None,
             rats: None,
             eagle: None,
+            effects: EntityId::INVALID,
             last: None,
             model_path: String::new(),
             texture_path: String::new(),
@@ -171,6 +173,7 @@ pub(crate) fn register(
         }))
     })? {
         rats::register(host, game.clone(), &navigation, &collisions, characters)?;
+        effects::Effects::register(host, game.clone())?;
         eagle::register(host, game, &navigation)?;
         host.location_collisions = Some(collisions);
         host.location_navigation = Some(navigation);
@@ -191,6 +194,7 @@ struct Location {
     grass: Option<EntityId>,
     rats: Option<EntityId>,
     eagle: Option<EntityId>,
+    effects: EntityId,
     last: Option<EntityId>,
     model_path: String,
     texture_path: String,
@@ -416,6 +420,9 @@ impl Entity for Location {
         context.manager.set_layer_type(1, LayerType::Realize)?;
         context.manager.add_to_layer(0, context.id, 10)?;
         context.manager.add_to_layer(1, context.id, 100000)?;
+        self.effects = context
+            .manager
+            .create(effects::CLASS, context.store, None)?;
         self.characters.open_location(self.id);
         self.navigation
             .0
@@ -429,6 +436,7 @@ impl Entity for Location {
         self.collisions.remove(self.id);
         self.state.borrow().lights.clear();
         self.navigation.0.borrow_mut().remove(&self.id.raw());
+        context.manager.erase(self.effects);
         for id in self
             .children
             .drain(..)
@@ -655,6 +663,32 @@ impl Entity for Location {
                     "delalllights" => {
                         self.state.borrow().lights.clear();
                         false
+                    }
+                    "addflys" => {
+                        let mut fly = Message::new(
+                            "sfff",
+                            vec![
+                                Value::String("AddFly".into()),
+                                Value::Float(message.float()?),
+                                Value::Float(message.float()?),
+                                Value::Float(message.float()?),
+                            ],
+                        )?;
+                        context.manager.send_message_with_attributes(
+                            self.effects,
+                            &mut fly,
+                            context.store,
+                        )?;
+                        true
+                    }
+                    "delflys" => {
+                        let mut fly = Message::new("s", vec![Value::String("DelFlys".into())])?;
+                        context.manager.send_message_with_attributes(
+                            self.effects,
+                            &mut fly,
+                            context.store,
+                        )?;
+                        true
                     }
                     "addeagle" => {
                         let id = context.manager.create("LocEagle", context.store, None)?;
