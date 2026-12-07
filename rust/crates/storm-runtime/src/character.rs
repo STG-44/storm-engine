@@ -1,6 +1,7 @@
 //! Native location character ownership, animated models, and spawn messages.
 mod detector;
 mod equipment;
+mod jump;
 mod movement;
 mod proximity;
 mod supervisor;
@@ -16,6 +17,7 @@ use anyhow::{Context, Result, bail};
 use detector::Detector;
 use equipment::{Equipment, GUN, Socket, weapon_sockets};
 use glam::Vec3;
+use jump::Jump;
 use movement::{Guidance, Input, Motion, Motor};
 use std::{
     cell::{Cell, Ref, RefCell},
@@ -155,6 +157,7 @@ impl Characters {
                     task: if player { Task::None } else { Task::Stay },
                     player,
                     motor: Motor::default(),
+                    jump: None,
                     travel: None,
                     tasks: Vec::new(),
                     fight_locked: false,
@@ -222,11 +225,12 @@ impl Characters {
         patch: Option<&Rc<LocationPatch>>,
         delta: u32,
         manager: &EntityManager,
-    ) -> Result<Vec<CharacterEvent>> {
+        sea: Option<&crate::sea::Surface>,
+    ) -> Result<CharacterStep> {
         let actors = {
             let rooms = self.0.rooms.borrow();
             let Some(room) = rooms.get(&location.raw()) else {
-                return Ok(Vec::new());
+                return Ok(CharacterStep::default());
             };
             room.actors()
                 .filter(|(id, _)| manager.is_valid(*id))
@@ -236,13 +240,13 @@ impl Characters {
         let elapsed = delta as f32 * 0.001;
         let controls = self.0.input.get();
         let mut steps = Vec::with_capacity(actors.len());
-        let mut notices = Vec::new();
+        let mut result = CharacterStep::default();
         for (id, actor) in actors {
             let (motion, notice) = actor
                 .try_borrow_mut()?
                 .prepare_move(patch, controls, elapsed, manager);
             if let Some(notice) = notice {
-                notices.push(notice.with_actor(id)?);
+                result.events.push(notice.with_actor(id)?);
             }
             steps.push((id, actor, motion));
         }
@@ -253,12 +257,15 @@ impl Characters {
         );
         for (id, actor, motion) in steps {
             let mut actor = actor.try_borrow_mut()?;
-            if let Some(notice) = actor.finish_move(patch.map(Rc::as_ref), motion, delta)? {
-                notices.push(notice.with_actor(id)?);
+            if let Some(splash) = actor.advance_jump(elapsed, sea)? {
+                result.splashes.push(splash);
             }
-            actor.check_detectors(elapsed, &mut notices)?;
+            if let Some(notice) = actor.finish_move(patch.map(Rc::as_ref), motion, delta)? {
+                result.events.push(notice.with_actor(id)?);
+            }
+            actor.check_detectors(elapsed, &mut result.events)?;
         }
-        Ok(notices)
+        Ok(result)
     }
 
     pub(crate) fn has_message_callback(&self, actor: EntityId) -> bool {
@@ -358,12 +365,7 @@ impl Characters {
         let Some(player) = manager.first_id("Player") else {
             return Ok(None);
         };
-        let rooms = self.0.rooms.borrow();
-        let Some(actor) = rooms
-            .get(&location.raw())
-            .and_then(|room| room.actors().find(|(id, _)| *id == player))
-            .and_then(|(_, actor)| actor.upgrade())
-        else {
+        let Some(actor) = self.location_actor(location, player) else {
             return Ok(None);
         };
         let mut actor = actor.try_borrow_mut()?;
@@ -376,6 +378,32 @@ impl Characters {
                 .map(|target| (target, player)));
         }
         Ok(None)
+    }
+
+    fn location_actor(&self, location: EntityId, id: EntityId) -> Option<Rc<RefCell<Actor>>> {
+        let rooms = self.0.rooms.borrow();
+        let (_, actor) = rooms
+            .get(&location.raw())?
+            .actors()
+            .find(|(actor, _)| *actor == id)?;
+        actor.upgrade()
+    }
+
+    pub(crate) fn start_player_jump(
+        &self,
+        location: EntityId,
+        patch: &LocationPatch,
+        manager: &EntityManager,
+    ) -> Result<()> {
+        let Some(player) = manager.first_id("Player") else {
+            return Ok(());
+        };
+        if self.0.input.get().locked != Some(player)
+            && let Some(actor) = self.location_actor(location, player)
+        {
+            actor.try_borrow_mut()?.start_jump(patch);
+        }
+        Ok(())
     }
 
     pub(crate) fn clear_message_callbacks(&self, actor: EntityId) {
@@ -429,6 +457,7 @@ struct Playback {
     travel: Option<Action>,
     selected: Option<Action>,
     stance: Option<StanceTransition>,
+    jump: Option<JumpPlayback>,
     sockets: [[Option<Socket>; 2]; 3],
     head: Option<Socket>,
     seconds: f32,
@@ -438,6 +467,9 @@ impl Playback {
     fn frame(&self) -> f32 {
         if let Some(stance) = self.stance {
             return stance.action.frame_at(stance.advance, false);
+        }
+        if let Some(jump) = self.jump {
+            return jump.action.frame_at(jump.advance, false);
         }
         self.selected
             .or(self.travel)
@@ -450,6 +482,13 @@ impl Playback {
                 )
             })
     }
+}
+
+#[derive(Clone, Copy)]
+struct JumpPlayback {
+    action: Action,
+    advance: f32,
+    pause: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -495,6 +534,7 @@ struct Actor {
     task: Task,
     player: bool,
     motor: Motor,
+    jump: Option<Jump>,
     travel: Option<Travel>,
     tasks: Vec<Task>,
     fight_locked: bool,
@@ -551,6 +591,12 @@ pub(crate) struct CharacterEvent {
     pub(crate) message: Message,
 }
 
+#[derive(Default)]
+pub(crate) struct CharacterStep {
+    pub(crate) events: Vec<CharacterEvent>,
+    pub(crate) splashes: Vec<[f32; 3]>,
+}
+
 impl CharacterNotice {
     fn with_actor(self, actor: EntityId) -> Result<CharacterEvent> {
         Ok(CharacterEvent {
@@ -570,9 +616,10 @@ impl Actor {
             && !self.fight_locked
             && (self.fight_unarmed || self.equipment.saber_equipped())
             && self.model.as_ref().is_none_or(|model| {
-                model
-                    .stance
-                    .is_none_or(|stance| stance.advance >= stance.action.span())
+                model.jump.is_none()
+                    && model
+                        .stance
+                        .is_none_or(|stance| stance.advance >= stance.action.span())
             })
     }
 
@@ -756,6 +803,7 @@ impl Actor {
             travel: None,
             selected: None,
             stance: None,
+            jump: None,
             sockets: weapon_sockets(&geometry),
             head: geometry.attachment("camera"),
             seconds: 0.0,
@@ -785,6 +833,7 @@ impl Actor {
         self.motor.configure(&mut model, context.store, actions);
         if let Some(old) = self.model.replace(model) {
             context.manager.erase(old.id);
+            self.jump = None;
         }
         self.publish_view();
         Ok(())
@@ -807,7 +856,11 @@ impl Actor {
             pose.position[1] = pose.position[1].max(bearing);
         }
         self.models()?.set_matrix(model.id, pose_matrix(pose))?;
+        if let Some(model) = &mut self.model {
+            model.jump = None;
+        }
         self.motor.teleport();
+        self.jump = None;
         self.pose = pose;
         self.published = true;
         self.publish_view();
@@ -1000,6 +1053,79 @@ impl Actor {
         Ok(())
     }
 
+    fn start_jump(&mut self, patch: &LocationPatch) {
+        if !self.published
+            || self.in_dialog
+            || self.fighting
+            || self.jump.is_some()
+            || !matches!(self.task, Task::None)
+        {
+            return;
+        }
+        let Some(jump_patch) = self
+            .navigation
+            .as_ref()
+            .and_then(|navigation| navigation.jump_patch(self.location))
+        else {
+            return;
+        };
+        let Some(model) = &mut self.model else {
+            return;
+        };
+        let Some(jump) = Jump::build(self.pose, patch, &jump_patch, |start, end| {
+            self.collisions
+                .trace(self.location, start.to_array(), end.to_array())
+                .is_some()
+        }) else {
+            return;
+        };
+        self.motor.stop(model);
+        self.motor.teleport();
+        model.selected = None;
+        model.stance = None;
+        model.jump = model.source.action("jump").map(|action| JumpPlayback {
+            action,
+            advance: 0.0,
+            pause: model.source.jump_pause_frame(action),
+        });
+        self.jump = Some(jump);
+    }
+
+    fn advance_jump(
+        &mut self,
+        seconds: f32,
+        sea: Option<&crate::sea::Surface>,
+    ) -> Result<Option<[f32; 3]>> {
+        let Some(jump) = &mut self.jump else {
+            return Ok(None);
+        };
+        if seconds == 0.0 {
+            return Ok(None);
+        }
+        let mut splash = None;
+        if !jump.entered_water
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|model| model.jump.is_some())
+            && let Some(sea) = sea
+        {
+            let [x, y, z] = self.pose.position;
+            let surface = sea.sample(x, z)?.height;
+            if surface > y + 0.01 {
+                jump.entered_water = true;
+                splash = Some([x, surface - 0.01, z]);
+            }
+        }
+        let (position, landed) = jump.advance(seconds);
+        self.pose.position = position.to_array();
+        if landed {
+            self.jump = None;
+            self.motor.teleport();
+        }
+        Ok(splash)
+    }
+
     fn prepare_move(
         &mut self,
         patch: Option<&Rc<LocationPatch>>,
@@ -1010,6 +1136,16 @@ impl Actor {
         let Some(model) = self.model.as_mut().filter(|_| self.published) else {
             return (None, None);
         };
+        if self.jump.is_some() {
+            return (None, None);
+        }
+        if elapsed > 0.0
+            && model
+                .jump
+                .is_some_and(|jump| jump.advance >= jump.action.span())
+        {
+            model.jump = None;
+        }
         if elapsed > 0.0
             && model
                 .stance
@@ -1027,6 +1163,7 @@ impl Actor {
         if self.in_dialog
             || model.selected.is_some()
             || model.stance.is_some()
+            || model.jump.is_some()
             || controls.locked == Some(self.id)
         {
             self.motor.stop(model);
@@ -1160,7 +1297,15 @@ impl Actor {
             models.set_matrix(model.id, pose_matrix(self.motor.render_pose(self.pose)))?;
             self.active_seconds += f64::from(delta) * 0.001;
         }
-        if let Some(stance) = &mut model.stance {
+        if let Some(jump) = &mut model.jump {
+            let limit = if self.jump.is_some() {
+                jump.pause
+            } else {
+                jump.action.span()
+            };
+            jump.advance =
+                (jump.advance + elapsed * model.source.skeleton.fps * jump.action.speed).min(limit);
+        } else if let Some(stance) = &mut model.stance {
             let before_end = stance.advance < stance.action.span();
             stance.advance += elapsed * model.source.skeleton.fps * stance.action.speed;
             if (!stance.transferred && stance.advance >= stance.transfer)

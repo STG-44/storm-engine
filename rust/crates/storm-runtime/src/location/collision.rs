@@ -10,13 +10,6 @@ pub(crate) struct LocationCollisions(Rc<RefCell<BTreeMap<u64, Vec<ModelCollider>
 
 impl LocationCollisions {
     pub(crate) fn add(&self, location: EntityId, model: EntityId, mesh: CollisionMesh) {
-        let mut faces = mesh
-            .triangles
-            .into_iter()
-            .map(|face| Face::new(face.map(|index| mesh.vertices[index])))
-            .collect::<Vec<_>>();
-        let count = faces.len();
-        let tree = Node::build(&mut faces, 0..count);
         self.0
             .borrow_mut()
             .entry(location.raw())
@@ -24,8 +17,7 @@ impl LocationCollisions {
             .push(ModelCollider {
                 id: model,
                 world_to_local: crate::model::IDENTITY,
-                faces,
-                tree,
+                mesh: TraceMesh::new(mesh),
             });
     }
 
@@ -68,10 +60,7 @@ impl LocationCollisions {
         for model in models {
             let start = transform(&model.world_to_local, start);
             let end = transform(&model.world_to_local, end);
-            let direction = sub(end, start);
-            hit |= model
-                .tree
-                .trace(&model.faces, start, direction, &mut nearest);
+            hit |= model.mesh.trace_nearest(start, end, &mut nearest);
         }
         hit.then_some(nearest)
     }
@@ -95,17 +84,20 @@ impl LocationCollisions {
             let squared_enclosure = world_to_local.x_axis.truncate().length_squared()
                 + world_to_local.y_axis.truncate().length_squared()
                 + world_to_local.z_axis.truncate().length_squared();
-            model.tree.nearby(
-                &model.faces,
-                local_center,
-                radius * radius * squared_enclosure,
-                &mut |face| {
-                    visit(
-                        face.points
-                            .map(|point| local_to_world.transform_point3(Vec3::from_array(point))),
-                    )
-                },
-            );
+            if let Some(tree) = &model.mesh.tree {
+                tree.nearby(
+                    &model.mesh.faces,
+                    local_center,
+                    radius * radius * squared_enclosure,
+                    &mut |face| {
+                        visit(
+                            face.points.map(|point| {
+                                local_to_world.transform_point3(Vec3::from_array(point))
+                            }),
+                        )
+                    },
+                );
+            }
         }
     }
 }
@@ -113,8 +105,38 @@ impl LocationCollisions {
 struct ModelCollider {
     id: EntityId,
     world_to_local: [f32; 16],
+    mesh: TraceMesh,
+}
+
+#[derive(Default)]
+pub(crate) struct TraceMesh {
     faces: Vec<Face>,
-    tree: Node,
+    tree: Option<Node>,
+}
+
+impl TraceMesh {
+    pub(super) fn new(mesh: CollisionMesh) -> Self {
+        let mut faces = mesh
+            .triangles
+            .into_iter()
+            .map(|face| Face::new(face.map(|index| mesh.vertices[index])))
+            .collect::<Vec<_>>();
+        let count = faces.len();
+        let tree = (count > 0).then(|| Node::build(&mut faces, 0..count));
+        Self { faces, tree }
+    }
+
+    pub(crate) fn trace(&self, start: Vec3, end: Vec3) -> Option<f32> {
+        let mut nearest = 1.0;
+        self.trace_nearest(start.to_array(), end.to_array(), &mut nearest)
+            .then_some(nearest)
+    }
+
+    fn trace_nearest(&self, start: [f32; 3], end: [f32; 3], nearest: &mut f32) -> bool {
+        self.tree
+            .as_ref()
+            .is_some_and(|tree| tree.trace(&self.faces, start, sub(end, start), nearest))
+    }
 }
 
 #[derive(Clone, Copy)]

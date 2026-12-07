@@ -396,6 +396,17 @@ impl Engine {
             return Ok(());
         }
         let delta = delta_ms.min(500);
+        let world = storm_script::Host::world(&self.host);
+        let can_swim = world.read(|store| {
+            self.host
+                .entities
+                .attribute_root(location)
+                .is_none_or(|root| store.as_dword(root, Some("swimming"), 1) != 0)
+        })?;
+        let sea = can_swim
+            .then(|| self.host.entities.first_id("sea"))
+            .flatten()
+            .and_then(|id| self.host.sea_surface(id));
         let mut message = Message::new("f", vec![MessageValue::Float(delta as f32 * 0.001)])?;
         self.runtime.emit(
             "CharactersStateUpdate",
@@ -404,6 +415,7 @@ impl Engine {
             self.limits,
         )?;
         let mut dialogue_activated = self.host.controls.activated("ChrAction");
+        let mut jump_activated = self.host.controls.activated("ChrJump");
         let mut remaining = delta;
         loop {
             if !self.host.entities.is_valid(location) {
@@ -415,9 +427,38 @@ impl Engine {
                 .location_navigation
                 .as_ref()
                 .and_then(|nav| nav.patch(location));
-            for mut event in
-                characters.execute_substep(location, patch.as_ref(), step, &self.host.entities)?
+            let movement = characters.execute_substep(
+                location,
+                patch.as_ref(),
+                step,
+                &self.host.entities,
+                sea.as_ref(),
+            )?;
+            if let Some(effects) = self
+                .host
+                .location_navigation
+                .as_ref()
+                .and_then(|nav| nav.effects(location))
             {
+                for [x, y, z] in movement.splashes {
+                    let mut splash = Message::new(
+                        "sffff",
+                        vec![
+                            MessageValue::String("Splashes".into()),
+                            MessageValue::Float(x),
+                            MessageValue::Float(y),
+                            MessageValue::Float(z),
+                            MessageValue::Float(1.0),
+                        ],
+                    )?;
+                    world.update(|store| {
+                        self.host
+                            .entities
+                            .send_message_with_attributes(effects, &mut splash, store)
+                    })?;
+                }
+            }
+            for mut event in movement.events {
                 if !self.host.entities.is_valid(location) {
                     return Ok(());
                 }
@@ -429,13 +470,19 @@ impl Engine {
             }
             if step > 0
                 && self.host.entities.is_valid(location)
+                && std::mem::take(&mut jump_activated)
+                && let Some(patch) = patch.as_deref()
+            {
+                characters.start_player_jump(location, patch, &self.host.entities)?;
+            }
+            if step > 0
+                && self.host.entities.is_valid(location)
                 && let Some((target, player)) = characters.update_dialogue_action(
                     location,
                     &self.host.entities,
                     std::mem::take(&mut dialogue_activated),
                 )?
             {
-                let world = storm_script::Host::world(&self.host);
                 let indices = world.read(|store| {
                     [target, player].map(|id| {
                         let root = self.host.entities.attribute_root(id)?;

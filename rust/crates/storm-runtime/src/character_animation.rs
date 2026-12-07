@@ -87,17 +87,31 @@ impl CharacterAnimation {
     }
 
     pub(crate) fn blade_transfer_frame(&self, name: &str, action: Action) -> f32 {
-        let span = action.span();
+        self.action_events(name, action)
+            .filter_map(|(name, frame)| (!handled_before_blade_transfer(name)).then_some(frame))
+            .fold(action.span(), f32::min)
+    }
+
+    pub(crate) fn jump_pause_frame(&self, action: Action) -> f32 {
+        self.action_events("jump", action)
+            .filter_map(|(name, frame)| name.eq_ignore_ascii_case("Jump pause").then_some(frame))
+            .fold(action.span(), f32::min)
+    }
+
+    fn action_events<'a>(
+        &'a self,
+        name: &'a str,
+        action: Action,
+    ) -> impl Iterator<Item = (&'a str, f32)> + 'a {
         self.descriptor
             .lines()
             .map(str::trim_ascii)
-            .skip_while(|line| {
+            .skip_while(move |line| {
                 !ini_section(line).is_some_and(|section| section.eq_ignore_ascii_case(name))
             })
             .skip(1)
             .take_while(|line| ini_section(line).is_none())
-            .filter_map(|line| stance_event_frame(line, action))
-            .fold(span, f32::min)
+            .filter_map(move |line| action_event_frame(line, action))
     }
 
     pub(crate) fn action_data<const N: usize>(
@@ -171,15 +185,10 @@ impl CharacterAnimation {
     }
 }
 
-fn stance_event_frame(line: &str, action: Action) -> Option<f32> {
-    let (field, data) = line.split_once('=')?;
-    if !field.trim_ascii().eq_ignore_ascii_case("event") {
-        return None;
-    }
-    let (event, time) = data.trim_ascii_start().strip_prefix('"')?.split_once('"')?;
+fn handled_before_blade_transfer(event: &str) -> bool {
     let event = event.to_ascii_lowercase();
     // Character::ActionEvent reaches the saber transfer after handling these events.
-    if matches!(
+    matches!(
         event.as_str(),
         "" | "lstep"
             | "rstep"
@@ -196,9 +205,14 @@ fn stance_event_frame(line: &str, action: Action) -> Option<f32> {
             | "death sound"
     ) || event.starts_with("sndalliace_")
         || event.starts_with("itemaction_")
-    {
+}
+
+fn action_event_frame(line: &str, action: Action) -> Option<(&str, f32)> {
+    let (field, data) = line.split_once('=')?;
+    if !field.trim_ascii().eq_ignore_ascii_case("event") {
         return None;
     }
+    let (event, time) = data.trim_ascii_start().strip_prefix('"')?.split_once('"')?;
     let time = time
         .split(';')
         .next()?
@@ -218,11 +232,12 @@ fn stance_event_frame(line: &str, action: Action) -> Option<f32> {
         None => frame.parse::<u32>().ok()? as f32 - action.clip.first as f32,
     }
     .clamp(0.0, span);
-    Some(if action.reverse {
+    let advance = if action.reverse {
         span - offset
     } else {
         offset
-    })
+    };
+    Some((event, advance))
 }
 
 #[derive(Default)]

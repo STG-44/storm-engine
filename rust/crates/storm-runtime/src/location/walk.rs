@@ -2,6 +2,50 @@
 use glam::{Vec2, Vec3};
 use storm_formats::location_patch::LocationPatch;
 
+/// PtcData::Trace tests the native triangles in the cells overlapped by a segment.
+pub(crate) fn trace_segment(patch: &LocationPatch, start: Vec3, end: Vec3) -> Option<f32> {
+    let [[min_x, _, min_z], [max_x, _, max_z]] = patch.bounds;
+    let [rows, cols] = patch.grid_size;
+    let cell_x = |x| ((x - min_x) / ((max_x - min_x) / cols as f32)) as isize;
+    let cell_z = |z| ((z - min_z) / ((max_z - min_z) / rows as f32)) as isize;
+    let columns =
+        cell_x(start.x.min(end.x)).max(0)..=cell_x(start.x.max(end.x)).min(cols as isize - 1);
+    let rows =
+        cell_z(start.z.min(end.z)).max(0)..=cell_z(start.z.max(end.z)).min(rows as isize - 1);
+    let mut nearest = None::<f32>;
+    for row in rows {
+        for col in columns.clone() {
+            let [first, count] = patch.cells[row as usize * patch.grid_size[1] + col as usize];
+            for &index in &patch.cell_triangles[first as usize..(first + count) as usize] {
+                let triangle = &patch.triangles[usize::from(index)];
+                let points = triangle
+                    .vertices
+                    .map(|i| Vec3::from_array(patch.vertices[usize::from(i)]));
+                let normal = Vec3::from_array(patch.normals[usize::from(triangle.normal)]);
+                let plane = normal.dot(points[0]);
+                let d1 = normal.dot(start) - plane;
+                let d2 = normal.dot(end) - plane;
+                if d1 * d2 > 0.0 {
+                    continue;
+                }
+                let fraction = if d1 == d2 {
+                    0.0
+                } else {
+                    (d1 / (d1 - d2)).clamp(0.0, 1.0)
+                };
+                let point = start + (end - start) * fraction;
+                if (0..3).all(|i| {
+                    let edge = (points[(i + 1) % 3] - points[i]).cross(normal);
+                    edge.dot(point) - edge.dot(points[i]) <= 0.0
+                }) {
+                    nearest = Some(nearest.map_or(fraction, |previous| previous.min(fraction)));
+                }
+            }
+        }
+    }
+    nearest
+}
+
 pub(crate) struct Step {
     pub node: usize,
     pub position: Vec3,

@@ -1030,6 +1030,190 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
 }
 
 #[test]
+fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surface() -> Result<()> {
+    let files = quay_fixture()?;
+    write_wave_frames(&files.0)?;
+    let resource = files.0.join("RESOURCE");
+    let models_dir = resource.join("MODELS");
+    let mut patch = std::fs::read(models_dir.join("quay.ptc"))?;
+    patch[56..60].copy_from_slice(&(-2.0_f32).to_le_bytes());
+    patch[68..72].copy_from_slice(&2.0_f32.to_le_bytes());
+    let vertices_start = 76 + 2 * 16;
+    for (i, y) in [2.0_f32, 2.0, -2.0, -2.0].into_iter().enumerate() {
+        let y_offset = vertices_start + i * 12 + 4;
+        patch[y_offset..y_offset + 4].copy_from_slice(&y.to_le_bytes());
+    }
+    let normal_z = vertices_start + 4 * 12 + 8;
+    patch[normal_z..normal_z + 4].copy_from_slice(&0.4_f32.to_le_bytes());
+    std::fs::write(models_dir.join("quay.ptc"), patch)?;
+    std::fs::copy(
+        models_dir.join("locators.gm"),
+        models_dir.join("quay_jump.gm"),
+    )?;
+    let animation = resource.join("animation/hero.ani");
+    let mut descriptor = std::fs::read_to_string(&animation)?;
+    descriptor.push_str("\n[jump]\nstart_time=1\nend_time=3\nevent=\"Jump pause\",50%,always\n");
+    std::fs::write(animation, descriptor)?;
+    let splash_dir = resource.join("Textures/LocEfx");
+    std::fs::create_dir_all(&splash_dir)?;
+    let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    texture.extend([0xff; 4]);
+    std::fs::write(splash_dir.join("chrsplprt.tga.tx"), texture)?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, water;
+        #event_handler("enable_jump", "Enable");
+        #event_handler("disable_swimming", "DisableSwimming");
+        #event_handler("remove_jump", "RemoveJump");
+        void Enable() { SendMessage(loc, "ls", 30122, "quay_jump"); }
+        void RemoveJump() { SendMessage(loc, "ls", 30122, ""); }
+        void DisableSwimming() {
+            loc.swimming = 0;
+            SendMessage(player, "lffff", 30211, 2.0, 0.0, 4.5, 0.0);
+        }
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            CreateEntity(&water, "sea");
+            LayerAddObject(1, &water, 65530);
+            water.Sea2.Amp1 = 0.1;
+            water.Sea2.Amp2 = 0.0;
+            water.MaxSeaHeight = 2.0;
+            CreateEntity(&player, "Player");
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lffff", 30211, 2.0, 0.0, 4.5, 0.0);
+            MapControl(CreateControl("ChrJump"), 84);
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let player = engine.host.entities.first_id("Player").unwrap();
+    let location = engine.host.entities.first_id("location").unwrap();
+    let wall = engine.host.entities.first_id("MODELR").unwrap();
+    let position = |engine: &crate::Engine| {
+        engine
+            .host
+            .characters
+            .as_ref()
+            .unwrap()
+            .pose(player)
+            .unwrap()
+            .position
+    };
+    let button = |engine: &mut crate::Engine, pressed| {
+        engine.control_input(crate::ControlInput::Button { code: 84, pressed });
+    };
+    let mut event = Message::new("", vec![])?;
+    button(&mut engine, true);
+    engine.frame(100)?;
+    engine.frame(100)?;
+    engine.frame(100)?;
+    assert_eq!(position(&engine)[2], 4.5);
+    assert!(engine.host.character_splashes_draw().is_none());
+
+    button(&mut engine, false);
+    engine.frame(100)?;
+    engine.emit_event("enable_jump", &mut event)?;
+    assert!(
+        engine
+            .host
+            .location_navigation
+            .as_ref()
+            .unwrap()
+            .jump_patch(location)
+            .is_some()
+    );
+    let collisions = engine.host.location_collisions.clone().unwrap();
+    collisions.add(
+        location,
+        wall,
+        storm_formats::geometry::CollisionMesh {
+            vertices: [
+                [0.0, -2.0, 5.0],
+                [8.0, -2.0, 5.0],
+                [0.0, 5.0, 5.0],
+                [8.0, 5.0, 5.0],
+            ]
+            .into(),
+            triangles: vec![[0, 1, 2], [1, 3, 2]],
+        },
+    );
+    button(&mut engine, true);
+    for _ in 0..3 {
+        engine.frame(100)?;
+    }
+    assert_eq!(position(&engine)[2], 4.5);
+    collisions.retain(location, |model| model != wall);
+    button(&mut engine, false);
+    engine.frame(100)?;
+
+    button(&mut engine, true);
+    engine.frame(100)?;
+    engine.frame(100)?;
+    engine.frame(100)?;
+    let rising = position(&engine);
+    assert!(rising[1] > 0.6 && rising[2] > 4.8, "{rising:?}");
+    assert!(engine.host.character_splashes_draw().is_none());
+    engine.frame(100)?;
+    assert_eq!(models.draws()?[0].character_frame, Some(2.0));
+
+    let mut saw_splash = false;
+    for _ in 0..17 {
+        let [x, y, z] = position(&engine);
+        let sea = engine
+            .host
+            .sea_surface(engine.host.entities.first_id("sea").unwrap())
+            .unwrap();
+        let wave = sea.sample(x, z)?.height;
+        engine.frame(100)?;
+        if let Some(draw) = engine.host.character_splashes_draw() {
+            assert_eq!(draw.sprites.len(), 64);
+            if !saw_splash {
+                assert!(wave > y + 0.01);
+                assert!(draw.sprites.iter().all(|sprite| {
+                    let [px, py, pz] = sprite.position;
+                    glam::Vec2::new(px - x, pz - z).length() < 0.31
+                        && ((wave - 0.01)..=(wave + 0.36)).contains(&py)
+                }));
+            }
+            saw_splash = true;
+        }
+    }
+    assert!(saw_splash);
+    let landed = position(&engine);
+    assert!(landed[1] < -0.2 && landed[2] > 7.5, "{landed:?}");
+    assert!(engine.host.character_splashes_draw().is_none());
+
+    button(&mut engine, false);
+    engine.frame(100)?;
+    engine.emit_event("disable_swimming", &mut event)?;
+    button(&mut engine, true);
+    for _ in 0..20 {
+        engine.frame(100)?;
+        assert!(engine.host.character_splashes_draw().is_none());
+    }
+    assert!((position(&engine)[2] - landed[2]).abs() < 0.001);
+    engine.emit_event("remove_jump", &mut event)?;
+    assert!(
+        engine
+            .host
+            .location_navigation
+            .as_ref()
+            .unwrap()
+            .jump_patch(location)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn native_player_action_emits_dialogue_indices_once_for_the_facing_character() -> Result<()> {
     let files = quay_fixture()?;
     std::fs::write(

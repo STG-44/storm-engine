@@ -25,7 +25,7 @@ pub(crate) mod effects;
 pub(crate) mod lights;
 mod rats;
 pub(crate) mod walk;
-pub(crate) use collision::LocationCollisions;
+pub(crate) use collision::{LocationCollisions, TraceMesh};
 
 #[derive(Clone, Default)]
 pub(crate) struct LocationNavigation(Rc<RefCell<BTreeMap<u64, SharedLocation>>>);
@@ -33,6 +33,8 @@ pub(crate) struct LocationNavigation(Rc<RefCell<BTreeMap<u64, SharedLocation>>>)
 type SharedLocation = Rc<RefCell<LocationState>>;
 struct LocationState {
     patch: Option<Rc<LocationPatch>>,
+    jump_patch: Option<Rc<TraceMesh>>,
+    effects: EntityId,
     groups: Vec<Group>,
     lights: lights::LocationLights,
     paused: bool,
@@ -53,6 +55,19 @@ impl LocationNavigation {
 
     pub(crate) fn patch(&self, location: EntityId) -> Option<Rc<LocationPatch>> {
         self.0.borrow().get(&location.raw())?.borrow().patch.clone()
+    }
+
+    pub(crate) fn jump_patch(&self, location: EntityId) -> Option<Rc<TraceMesh>> {
+        self.0
+            .borrow()
+            .get(&location.raw())?
+            .borrow()
+            .jump_patch
+            .clone()
+    }
+
+    pub(crate) fn effects(&self, location: EntityId) -> Option<EntityId> {
+        Some(self.0.borrow().get(&location.raw())?.borrow().effects)
     }
 
     pub(crate) fn paused(&self, location: EntityId) -> bool {
@@ -113,6 +128,7 @@ const SET_MODEL_SPIN: i32 = 30111;
 const SET_MODEL_UV: i32 = 30112;
 const SET_MODEL_ANGLE: i32 = 30115;
 const CHARACTER_PATCH: i32 = 30120;
+const JUMP_PATCH: i32 = 30122;
 const GRASS_PATCH: i32 = 30123;
 const GROUP_RADIUS: i32 = 30125;
 const LOCATOR_RADIUS: i32 = 30126;
@@ -153,7 +169,6 @@ pub(crate) fn register(
             grass: None,
             rats: None,
             eagle: None,
-            effects: EntityId::INVALID,
             last: None,
             model_path: String::new(),
             texture_path: String::new(),
@@ -163,6 +178,8 @@ pub(crate) fn register(
             navigation: factory_navigation.clone(),
             state: Rc::new(RefCell::new(LocationState {
                 patch: None,
+                jump_patch: None,
+                effects: EntityId::INVALID,
                 groups: Vec::new(),
                 lights: lights::LocationLights::default(),
                 paused: false,
@@ -194,7 +211,6 @@ struct Location {
     grass: Option<EntityId>,
     rats: Option<EntityId>,
     eagle: Option<EntityId>,
-    effects: EntityId,
     last: Option<EntityId>,
     model_path: String,
     texture_path: String,
@@ -420,9 +436,10 @@ impl Entity for Location {
         context.manager.set_layer_type(1, LayerType::Realize)?;
         context.manager.add_to_layer(0, context.id, 10)?;
         context.manager.add_to_layer(1, context.id, 100000)?;
-        self.effects = context
-            .manager
-            .create(effects::CLASS, context.store, None)?;
+        self.state.borrow_mut().effects =
+            context
+                .manager
+                .create(effects::CLASS, context.store, None)?;
         self.characters.open_location(self.id);
         self.navigation
             .0
@@ -436,7 +453,7 @@ impl Entity for Location {
         self.collisions.remove(self.id);
         self.state.borrow().lights.clear();
         self.navigation.0.borrow_mut().remove(&self.id.raw());
-        context.manager.erase(self.effects);
+        context.manager.erase(self.state.borrow().effects);
         for id in self
             .children
             .drain(..)
@@ -594,6 +611,31 @@ impl Entity for Location {
                     }
                 }
             }
+            JUMP_PATCH => {
+                let name = message.string()?;
+                self.state.borrow_mut().jump_patch = None;
+                if name.is_empty() {
+                    return Ok(0);
+                }
+                let loaded = location_model_path(&self.model_path, name)
+                    .and_then(|path| {
+                        self.game
+                            .read(&format!("RESOURCE/models/{path}.gm"), MAX_BYTES)
+                    })
+                    .and_then(|bytes| Ok(Geometry::read_with_collision(&bytes)?.1));
+                match loaded {
+                    Ok(mesh) => {
+                        self.state.borrow_mut().jump_patch = Some(Rc::new(
+                            mesh.map_or_else(TraceMesh::default, TraceMesh::new),
+                        ));
+                        true
+                    }
+                    Err(error) => {
+                        eprintln!("Location jump patch {name}: {error:#}");
+                        false
+                    }
+                }
+            }
             GROUP_RADIUS => {
                 let Some(mut group) = self.locators_mut(message.string()?) else {
                     return Ok(0);
@@ -675,7 +717,7 @@ impl Entity for Location {
                             ],
                         )?;
                         context.manager.send_message_with_attributes(
-                            self.effects,
+                            self.state.borrow().effects,
                             &mut fly,
                             context.store,
                         )?;
@@ -684,7 +726,7 @@ impl Entity for Location {
                     "delflys" => {
                         let mut fly = Message::new("s", vec![Value::String("DelFlys".into())])?;
                         context.manager.send_message_with_attributes(
-                            self.effects,
+                            self.state.borrow().effects,
                             &mut fly,
                             context.store,
                         )?;
