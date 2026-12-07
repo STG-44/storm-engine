@@ -3,6 +3,99 @@ use anyhow::Context;
 use std::sync::Arc;
 
 #[test]
+fn character_splashes_use_the_native_message_pool_and_location_lifetime() -> Result<()> {
+    let temp = Temporary::new()?;
+    let effects = temp.0.join("RESOURCE/Textures/LocEfx");
+    std::fs::create_dir_all(&effects)?;
+    let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    texture.extend([0xff; 4]);
+    std::fs::write(effects.join("chrsplprt.tga.tx"), texture)?;
+    std::fs::write(temp.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        temp.0.join("main.c"),
+        r#"
+        object loc;
+        object fx;
+        #event_handler("splash_again", "SplashAgain");
+        #event_handler("leave_location", "Leave");
+        void Main() {
+            CreateEntity(&loc, "location");
+            GetEntity(&fx, "LocationEffects");
+            for (int i = 0; i < 5; i++) {
+                SendMessage(&fx, "sffff", "Splashes", makefloat(i * 2), 0.0, 4.0, 1.0);
+            }
+        }
+        void SplashAgain() {
+            SendMessage(&fx, "sffff", "Splashes", 10.0, 0.0, 4.0, -1.0);
+        }
+        void Leave() { DeleteClass(&loc); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&temp.0)?;
+    let trace = Trace::default();
+    let mut engine = Startup::load(&game)?.engine(&game, ScriptEncoding::Utf8, host(&trace)?)?;
+    engine.frame(0)?;
+    let initial = engine
+        .host
+        .character_splashes_draw()
+        .context("initial splash pool")?;
+    assert_eq!(initial.sprites.len(), 4 * 64);
+    for (slot, droplets) in initial.sprites.chunks_exact(64).enumerate() {
+        let center = glam::Vec3::new(slot as f32 * 2.0, 0.0, 4.0);
+        assert!(droplets.iter().all(|droplet| {
+            glam::Vec3::from_array(droplet.position).distance(center) < 0.281
+                && droplet.position[1] == 0.0
+                && droplet.alpha == 0.0
+                && (0.5..=1.0).contains(&droplet.size)
+        }));
+    }
+    engine.frame(100)?;
+    engine.frame(100)?;
+    let rising = engine
+        .host
+        .character_splashes_draw()
+        .context("visible splash pool")?;
+    assert!(rising.sprites.iter().all(|droplet| droplet.alpha == 0.2));
+    assert!(
+        rising
+            .sprites
+            .iter()
+            .any(|droplet| droplet.position[1] > 0.5)
+    );
+    for (slot, droplets) in rising.sprites.chunks_exact(64).enumerate() {
+        assert_ne!(droplets[slot].angle, 0.0);
+        assert_eq!(
+            droplets
+                .iter()
+                .filter(|droplet| droplet.angle != 0.0)
+                .count(),
+            1
+        );
+    }
+    for _ in 0..8 {
+        engine.frame(100)?;
+    }
+    assert!(engine.host.character_splashes_draw().is_none());
+    engine.emit_event("splash_again", &mut Message::new("", Vec::new())?)?;
+    engine.frame(0)?;
+    let reused = engine
+        .host
+        .character_splashes_draw()
+        .context("reused splash slot")?;
+    assert_eq!(reused.sprites.len(), 64);
+    assert!(
+        reused
+            .sprites
+            .iter()
+            .all(|droplet| droplet.position[0] > 9.7)
+    );
+    engine.emit_event("leave_location", &mut Message::new("", Vec::new())?)?;
+    engine.frame(100)?;
+    assert!(engine.host.character_splashes_draw().is_none());
+    Ok(())
+}
+
+#[test]
 fn location_fly_messages_animate_authored_lamps_and_clear_with_the_location() -> Result<()> {
     let temp = Temporary::new()?;
     let effects = temp.0.join("RESOURCE/Textures/LocEfx");

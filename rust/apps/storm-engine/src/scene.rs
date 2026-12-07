@@ -3,8 +3,8 @@ use anyhow::{Result, ensure};
 use std::rc::Rc;
 use storm_core::EntityId;
 use storm_render::model::{
-    CelestialDraw, CoastFoamDraw, LampFlyDraw, LightningDraw, OrbitCamera, RainDraw, SkyDraw,
-    SunDraw,
+    CelestialDraw, CoastFoamDraw, LightningDraw, LocationSpriteDraw, OrbitCamera, RainDraw,
+    SkyDraw, SunDraw,
 };
 use storm_render::{
     Frame, Gpu,
@@ -36,7 +36,8 @@ pub(crate) struct SceneFrame<'a> {
     pub lightning: Vec<LightningDraw>,
     pub astronomy: Vec<CelestialDraw>,
     pub sky: Option<SkyDraw>,
-    pub lamp_flies: Option<LampFlyDraw>,
+    pub lamp_flies: Option<LocationSpriteDraw>,
+    pub character_splashes: Option<LocationSpriteDraw>,
 }
 
 pub(crate) struct SceneRenderer {
@@ -132,6 +133,7 @@ impl SceneRenderer {
             astronomy: host.astronomy_draws(),
             sky: host.sky_draw(),
             lamp_flies: host.lamp_flies_draw(),
+            character_splashes: host.character_splashes_draw(),
         };
         storm_render::render_offscreen_with(gpu, SIDE, SIDE, seconds, |encoder, target| {
             self.encode(gpu, encoder, Some(&source), [width, height], &frame)?;
@@ -174,6 +176,7 @@ impl SceneRenderer {
                     || !frame.astronomy.is_empty()
                     || frame.sky.is_some()
                     || frame.lamp_flies.is_some()
+                    || frame.character_splashes.is_some()
                 {
                     self.models.encode_configured(
                         gpu,
@@ -190,6 +193,7 @@ impl SceneRenderer {
                             astronomy: &frame.astronomy,
                             sky: frame.sky.as_ref(),
                             lamp_flies: frame.lamp_flies.as_ref(),
+                            character_splashes: frame.character_splashes.as_ref(),
                         },
                     )?;
                 } else {

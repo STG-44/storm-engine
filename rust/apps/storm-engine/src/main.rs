@@ -171,6 +171,7 @@ fn main() -> Result<()> {
                                 astronomy: engine.host.astronomy_draws(),
                                 sky: engine.host.sky_draw(),
                                 lamp_flies: engine.host.lamp_flies_draw(),
+                                character_splashes: engine.host.character_splashes_draw(),
                             },
                         )?;
                     }
@@ -203,6 +204,7 @@ fn main() -> Result<()> {
                 astronomy: engine.host.astronomy_draws(),
                 sky: engine.host.sky_draw(),
                 lamp_flies: engine.host.lamp_flies_draw(),
+                character_splashes: engine.host.character_splashes_draw(),
             };
             let frame = storm_render::render_offscreen_with(
                 &gpu,

@@ -4,8 +4,11 @@ mod astronomy;
 pub use astronomy::{AstronomyRenderer, CelestialDraw, CelestialSprite};
 mod crew;
 mod effects;
-mod lamp_flies;
-pub use lamp_flies::{LampFly, LampFlyDraw, LampFlyRenderer};
+mod location_sprites;
+pub use location_sprites::{
+    LocationSprite, LocationSpriteDraw, LocationSpriteFog, LocationSpriteMaterial,
+    LocationSpriteRenderer,
+};
 mod managed_particles;
 mod native_sea;
 mod ocean;
@@ -726,7 +729,8 @@ pub struct Atmosphere<'a> {
     pub lightning: Option<(&'a mut SunRenderer, &'a [LightningDraw])>,
     pub astronomy: Option<(&'a mut AstronomyRenderer, &'a [CelestialDraw])>,
     pub sky: Option<(&'a mut SkyRenderer, &'a SkyDraw)>,
-    pub lamp_flies: Option<(&'a mut LampFlyRenderer, &'a LampFlyDraw)>,
+    pub lamp_flies: Option<(&'a mut LocationSpriteRenderer, &'a LocationSpriteDraw)>,
+    pub character_splashes: Option<(&'a mut LocationSpriteRenderer, &'a LocationSpriteDraw)>,
 }
 
 pub(crate) fn upload_texture(
@@ -1724,6 +1728,7 @@ impl ModelScene {
             mut astronomy,
             mut sky,
             mut lamp_flies,
+            mut character_splashes,
         }: Atmosphere<'_>,
     ) -> Result<()> {
         let valid_count = if matches!(&water, Water::Fleet) {
@@ -1740,6 +1745,7 @@ impl ModelScene {
             && astronomy.is_none()
             && sky.is_none()
             && lamp_flies.is_none()
+            && character_splashes.is_none()
         {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Empty runtime model scene"),
@@ -1856,20 +1862,25 @@ impl ModelScene {
                     && sky.is_none(),
             )?;
         }
-        if let Some((renderer, draw)) = &mut lamp_flies {
+        let mut needs_sprite_depth = atmosphere_depth
+            && rain.is_none()
+            && sun.is_none()
+            && astronomy.is_none()
+            && sky.is_none()
+            && lightning.is_none();
+        for (renderer, draw) in [&mut lamp_flies, &mut character_splashes]
+            .into_iter()
+            .flatten()
+        {
             renderer.prepare(
                 gpu,
                 [width, height],
                 seconds,
                 camera,
                 draw,
-                atmosphere_depth
-                    && rain.is_none()
-                    && sun.is_none()
-                    && astronomy.is_none()
-                    && sky.is_none()
-                    && lightning.is_none(),
+                needs_sprite_depth,
             )?;
+            needs_sprite_depth = false;
         }
         let depth = if let Some(scene) = scenes.first() {
             &scene.depth
@@ -1888,8 +1899,9 @@ impl ModelScene {
         } else {
             lamp_flies
                 .as_ref()
+                .or(character_splashes.as_ref())
                 .and_then(|(renderer, _)| renderer.depth())
-                .expect("prepared lamp fly depth")
+                .expect("prepared location sprite depth")
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Original model and water"),
@@ -1972,6 +1984,9 @@ impl ModelScene {
             renderer.encode(&mut pass);
         }
         if let Some((renderer, _)) = &lamp_flies {
+            renderer.encode(&mut pass);
+        }
+        if let Some((renderer, _)) = &character_splashes {
             renderer.encode(&mut pass);
         }
         Ok(())

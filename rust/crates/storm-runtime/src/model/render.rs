@@ -4,9 +4,9 @@ use storm_render::{
     Frame, Gpu,
     model::{
         AstronomyRenderer, Atmosphere, CelestialDraw, CoastFoamDraw, CoastFoamRenderer,
-        LampFlyDraw, LampFlyRenderer, LightningDraw, MAX_CONFIGURED_SCENES, ModelScene,
-        OceanRenderer, OrbitCamera, RainDraw, RainRenderer, SailWind, SkyDraw, SkyRenderer,
-        SunDraw, SunRenderer, native_model_matrix,
+        LightningDraw, LocationSpriteDraw, LocationSpriteRenderer, MAX_CONFIGURED_SCENES,
+        ModelScene, OceanRenderer, OrbitCamera, RainDraw, RainRenderer, SailWind, SkyDraw,
+        SkyRenderer, SunDraw, SunRenderer, native_model_matrix,
     },
 };
 
@@ -27,7 +27,8 @@ pub struct ModelScenes {
     lightning: Option<SunRenderer>,
     astronomy: Option<AstronomyRenderer>,
     sky: Option<SkyRenderer>,
-    lamp_flies: Option<LampFlyRenderer>,
+    lamp_flies: Option<LocationSpriteRenderer>,
+    character_splashes: Option<LocationSpriteRenderer>,
 }
 #[derive(Default)]
 pub struct AtmosphereDraws<'a> {
@@ -37,7 +38,8 @@ pub struct AtmosphereDraws<'a> {
     pub lightning: &'a [LightningDraw],
     pub astronomy: &'a [CelestialDraw],
     pub sky: Option<&'a SkyDraw>,
-    pub lamp_flies: Option<&'a LampFlyDraw>,
+    pub lamp_flies: Option<&'a LocationSpriteDraw>,
+    pub character_splashes: Option<&'a LocationSpriteDraw>,
 }
 struct Owner {
     id: u64,
@@ -95,6 +97,7 @@ impl ModelScenes {
             astronomy: None,
             sky: None,
             lamp_flies: None,
+            character_splashes: None,
         }
     }
     pub fn cached(&self) -> usize {
@@ -389,6 +392,7 @@ impl ModelScenes {
             astronomy,
             sky,
             lamp_flies,
+            character_splashes,
         }: AtmosphereDraws<'_>,
     ) -> Result<()> {
         let water_view = sea
@@ -456,7 +460,14 @@ impl ModelScenes {
         let lamp_flies = lamp_flies.map(|draw| {
             (
                 self.lamp_flies
-                    .get_or_insert_with(|| LampFlyRenderer::new(gpu, self.format)),
+                    .get_or_insert_with(|| LocationSpriteRenderer::new(gpu, self.format)),
+                draw,
+            )
+        });
+        let character_splashes = character_splashes.map(|draw| {
+            (
+                self.character_splashes
+                    .get_or_insert_with(|| LocationSpriteRenderer::new(gpu, self.format)),
                 draw,
             )
         });
@@ -480,6 +491,7 @@ impl ModelScenes {
                 astronomy,
                 sky,
                 lamp_flies,
+                character_splashes,
             },
         )
     }

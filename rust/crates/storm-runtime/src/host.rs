@@ -213,9 +213,25 @@ impl NativeHost {
         self.seas.as_ref()?.draw()
     }
 
-    pub fn lamp_flies_draw(&self) -> Option<storm_render::model::LampFlyDraw> {
+    pub fn lamp_flies_draw(&self) -> Option<storm_render::model::LocationSpriteDraw> {
         let effects = self.location_effects.as_ref()?;
-        effects.draw(self.entities.first_id("LocationEffects")?)
+        effects.lamp_flies(self.entities.first_id("LocationEffects")?)
+    }
+    pub fn character_splashes_draw(&self) -> Option<storm_render::model::LocationSpriteDraw> {
+        use storm_render::model::{LocationSpriteFog, LocationSpriteMaterial};
+
+        let effects = self.location_effects.as_ref()?;
+        let mut draw = effects.splashes(self.entities.first_id("LocationEffects")?)?;
+        // LocCharacterSplashes enables fog itself and inherits WEATHER's density and color.
+        let fog = self.weather_state().map(|state| {
+            let [_, r, g, b] = state.fog_color.to_be_bytes();
+            LocationSpriteFog {
+                color: [r, g, b],
+                density: state.fog_density,
+            }
+        });
+        draw.material = LocationSpriteMaterial::Splash { fog };
+        Some(draw)
     }
     pub fn rain_draws(&self) -> Vec<storm_render::model::RainDraw> {
         self.rain

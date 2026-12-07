@@ -1,10 +1,13 @@
-//! LocationEffects' animated fly swarms around authored lamp locators.
+//! Location-owned lamp swarms and character water-entry particles.
+mod splashes;
+
 use crate::{
     GameDirectory, NativeHost,
     random::{RAND_MAX, Random},
 };
 use anyhow::{Result, bail, ensure};
 use glam::Vec3;
+use splashes::Splashes;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
@@ -16,7 +19,7 @@ use storm_core::{
 };
 use storm_formats::texture::Texture;
 use storm_render::{
-    model::{LampFly, LampFlyDraw},
+    model::{LocationSprite, LocationSpriteDraw, LocationSpriteMaterial},
     texture_paths::TexturePaths,
 };
 
@@ -27,7 +30,12 @@ const MAX_DISTANCE: f32 = 20.0;
 #[derive(Default)]
 struct View {
     camera: Cell<[f32; 3]>,
-    draws: RefCell<BTreeMap<u64, LampFlyDraw>>,
+    draws: RefCell<BTreeMap<u64, Draws>>,
+}
+
+struct Draws {
+    lamp_flies: Option<LocationSpriteDraw>,
+    splashes: Option<LocationSpriteDraw>,
 }
 
 #[derive(Clone, Default)]
@@ -46,8 +54,10 @@ impl Effects {
                 game: game.clone(),
                 textures: textures.clone(),
                 random: random.clone(),
-                atlas: OnceCell::new(),
+                fly_atlas: OnceCell::new(),
+                splash_atlas: OnceCell::new(),
                 lamps: Vec::new(),
+                splashes: Splashes::default(),
             }))
         })? {
             host.location_effects = Some(effects);
@@ -59,8 +69,12 @@ impl Effects {
         self.0.camera.set(camera);
     }
 
-    pub(crate) fn draw(&self, id: EntityId) -> Option<LampFlyDraw> {
-        self.0.draws.borrow().get(&id.raw()).cloned()
+    pub(crate) fn lamp_flies(&self, id: EntityId) -> Option<LocationSpriteDraw> {
+        self.0.draws.borrow().get(&id.raw())?.lamp_flies.clone()
+    }
+
+    pub(crate) fn splashes(&self, id: EntityId) -> Option<LocationSpriteDraw> {
+        self.0.draws.borrow().get(&id.raw())?.splashes.clone()
     }
 }
 
@@ -70,8 +84,20 @@ struct Actor {
     game: GameDirectory,
     textures: Rc<RefCell<TexturePaths>>,
     random: Rc<RefCell<Random>>,
-    atlas: OnceCell<Option<Rc<Texture>>>,
+    fly_atlas: OnceCell<Option<Rc<Texture>>>,
+    splash_atlas: OnceCell<Option<Rc<Texture>>>,
     lamps: Vec<Lamp>,
+    splashes: Splashes,
+}
+
+impl Actor {
+    fn load_atlas(&self, atlas: &OnceCell<Option<Rc<Texture>>>, name: &str) -> Result<()> {
+        if atlas.get().is_none() {
+            let texture = self.game.load_texture(&self.textures.borrow(), name)?;
+            let _ = atlas.set(texture.map(Rc::new));
+        }
+        Ok(())
+    }
 }
 
 struct Lamp {
@@ -88,7 +114,7 @@ struct Fly {
     k: f32,
     angle: f32,
     frame: f32,
-    sprite: Option<LampFly>,
+    sprite: Option<LocationSprite>,
 }
 
 impl Lamp {
@@ -152,9 +178,10 @@ impl Lamp {
                 fly.frame -= 4.0;
             }
             fly.angle += seconds * fly.k * 3.0;
-            fly.sprite = Some(LampFly {
+            fly.sprite = Some(LocationSprite {
                 position: (self.center + offset).to_array(),
                 angle: fly.angle,
+                size: 0.03,
                 frame: (fly.frame as i32).rem_euclid(4) as u8,
                 shade: quantize(shade),
                 alpha,
@@ -186,18 +213,23 @@ impl Entity for Actor {
             "addfly" => {
                 let center = Vec3::new(message.float()?, message.float()?, message.float()?);
                 ensure!(center.is_finite(), "nonfinite lamp fly origin");
-                if self.atlas.get().is_none() {
-                    let atlas = self
-                        .game
-                        .load_texture(&self.textures.borrow(), "LocEfx/firefly.tga")?;
-                    let _ = self.atlas.set(atlas.map(Rc::new));
-                }
+                self.load_atlas(&self.fly_atlas, "LocEfx/firefly.tga")?;
                 self.lamps
                     .push(Lamp::new(center, &mut self.random.borrow_mut()));
             }
             "delflys" => {
                 self.lamps.clear();
-                self.view.0.draws.borrow_mut().remove(&self.id.raw());
+                if let Some(draws) = self.view.0.draws.borrow_mut().get_mut(&self.id.raw()) {
+                    draws.lamp_flies = None;
+                }
+            }
+            "splashes" => {
+                let position = Vec3::new(message.float()?, message.float()?, message.float()?);
+                // The legacy power argument is consumed but has no effect on the particles.
+                message.float()?;
+                ensure!(position.is_finite(), "nonfinite character splash origin");
+                self.load_atlas(&self.splash_atlas, "LocEfx/chrsplprt.tga")?;
+                self.splashes.add(position, &mut self.random.borrow_mut());
             }
             name => bail!("unsupported LocationEffects command {name}"),
         }
@@ -205,25 +237,29 @@ impl Entity for Actor {
     }
 
     fn process_stage_checked(&mut self, stage: Stage, delta: u32) -> Result<()> {
-        if stage == Stage::Realize
-            && let Some(Some(texture)) = self.atlas.get()
-        {
+        if stage == Stage::Realize {
             let camera = Vec3::from_array(self.view.0.camera.get());
             let seconds = delta as f32 * 0.001;
-            let mut sprites = Vec::new();
+            let mut flies = Vec::new();
             for lamp in &mut self.lamps {
                 lamp.realize(camera, seconds);
-                sprites.extend(lamp.flies.iter().filter_map(|fly| fly.sprite));
+                flies.extend(lamp.flies.iter().filter_map(|fly| fly.sprite));
             }
-            let mut draws = self.view.0.draws.borrow_mut();
-            if sprites.is_empty() {
-                draws.remove(&self.id.raw());
+            let lamp_flies = sprite_draw(&self.fly_atlas, flies, LocationSpriteMaterial::LampFly);
+            let splashes = sprite_draw(
+                &self.splash_atlas,
+                self.splashes.realize(seconds),
+                LocationSpriteMaterial::Splash { fog: None },
+            );
+            let mut active = self.view.0.draws.borrow_mut();
+            if lamp_flies.is_none() && splashes.is_none() {
+                active.remove(&self.id.raw());
             } else {
-                draws.insert(
+                active.insert(
                     self.id.raw(),
-                    LampFlyDraw {
-                        texture: texture.clone(),
-                        sprites: sprites.into(),
+                    Draws {
+                        lamp_flies,
+                        splashes,
                     },
                 );
             }
@@ -235,4 +271,19 @@ impl Entity for Actor {
         self.view.0.draws.borrow_mut().remove(&self.id.raw());
         Ok(())
     }
+}
+
+fn sprite_draw(
+    atlas: &OnceCell<Option<Rc<Texture>>>,
+    sprites: Vec<LocationSprite>,
+    material: LocationSpriteMaterial,
+) -> Option<LocationSpriteDraw> {
+    if sprites.is_empty() {
+        return None;
+    }
+    Some(LocationSpriteDraw {
+        texture: atlas.get()?.as_ref()?.clone(),
+        sprites: sprites.into(),
+        material,
+    })
 }
