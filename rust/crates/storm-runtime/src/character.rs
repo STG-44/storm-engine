@@ -13,6 +13,7 @@ use crate::{
     controls::Controls,
     location::{LocationCollisions, LocationNavigation},
     model::{IDENTITY, Models},
+    water_rings::{self, RingRequest},
 };
 use anyhow::{Context, Result, bail};
 use detector::Detector;
@@ -154,6 +155,7 @@ impl Characters {
                     location: EntityId::INVALID,
                     root: None,
                     model: None,
+                    rings: EntityId::INVALID,
                     equipment: Equipment::default(),
                     pose: Pose::default(),
                     published: false,
@@ -254,9 +256,11 @@ impl Characters {
                 let mut actor = actor.try_borrow_mut()?;
                 let (mut motion, notice) = actor.prepare_move(patch, controls, elapsed, manager);
                 if let Some(splash) = actor.advance_jump(elapsed, sea)? {
-                    result.splashes.push(splash);
+                    result.effects.push(CharacterEffect::Splash(splash));
                 }
-                actor.advance_water(motion.as_mut(), elapsed, sea)?;
+                if let Some(ring) = actor.advance_water(motion.as_mut(), elapsed, sea)? {
+                    result.effects.push(CharacterEffect::Ring(ring));
+                }
                 (motion, notice)
             };
             if let Some(notice) = notice {
@@ -535,6 +539,7 @@ struct Actor {
     location: EntityId,
     root: Option<AttributeId>,
     model: Option<Playback>,
+    rings: EntityId,
     equipment: Equipment,
     pose: Pose,
     published: bool,
@@ -606,7 +611,12 @@ pub(crate) struct CharacterEvent {
 #[derive(Default)]
 pub(crate) struct CharacterStep {
     pub(crate) events: Vec<CharacterEvent>,
-    pub(crate) splashes: Vec<[f32; 3]>,
+    pub(crate) effects: Vec<CharacterEffect>,
+}
+
+pub(crate) enum CharacterEffect {
+    Splash([f32; 3]),
+    Ring(RingRequest),
 }
 
 impl CharacterNotice {
@@ -849,6 +859,17 @@ impl Actor {
             context.manager.erase(old.id);
             self.jump = None;
         }
+        context.manager.erase(self.rings);
+        self.rings = EntityId::INVALID;
+        if context.manager.first_id(water_rings::CLASS).is_none() {
+            match context
+                .manager
+                .create(water_rings::CLASS, context.store, None)
+            {
+                Ok(id) => self.rings = id,
+                Err(error) => eprintln!("Character water rings: {error:#}"),
+            }
+        }
         self.publish_view();
         Ok(())
     }
@@ -875,7 +896,7 @@ impl Actor {
         }
         self.motor.teleport();
         self.jump = None;
-        self.water = WaterState::default();
+        self.water.clear();
         self.pose = pose;
         self.published = true;
         self.publish_view();
@@ -1025,6 +1046,7 @@ impl Actor {
         if let Some(model) = self.model.take() {
             context.manager.erase(model.id);
         }
+        context.manager.erase(self.rings);
         self.equipment.clear(context.manager);
         self.characters.0.roster.borrow_mut().remove(&self.id.raw());
         if let Some(room) = self
@@ -1148,21 +1170,33 @@ impl Actor {
         motion: Option<&mut Motion>,
         elapsed: f32,
         sea: Option<&crate::sea::Surface>,
-    ) -> Result<()> {
+    ) -> Result<Option<RingRequest>> {
         if !self.published {
-            return Ok(());
+            return Ok(None);
         }
         let position = motion.as_ref().map_or_else(
             || Vec3::from_array(self.pose.position),
             |motion| motion.body.position,
         );
-        let drift = self.water.advance(position, elapsed, sea)?;
+        let advance = self.water.advance(position, elapsed, sea)?;
+        let request = advance.ring.map(|pace| RingRequest {
+            owner: self.rings,
+            x: position.x,
+            z: position.z,
+            angle: self.pose.angle,
+            moving: motion.as_ref().is_some_and(|motion| motion.body.moving),
+            running: pace.run_allowed
+                && motion
+                    .as_ref()
+                    .is_some_and(|motion| motion.running_requested()),
+            swimming: pace.swimming,
+        });
         if let Some(motion) = motion {
-            motion.body.position += drift;
+            motion.body.position += advance.drift;
         } else if self.jump.is_some() {
-            self.pose.position = (position + drift).to_array();
+            self.pose.position = (position + advance.drift).to_array();
         }
-        Ok(())
+        Ok(request)
     }
 
     fn prepare_move(

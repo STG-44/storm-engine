@@ -299,6 +299,7 @@ impl Application<'_> {
                     camera: self.engine.host.authored_camera(),
                     interface: self.engine.host.interface_draws(),
                     coast_foam: self.engine.host.coast_foam_draws(),
+                    water_rings: self.engine.host.water_rings_draws(),
                     rain: self.engine.host.rain_draws(),
                     sun: self.engine.host.sun_draws(),
                     lightning: self.engine.host.lightning_draws(),

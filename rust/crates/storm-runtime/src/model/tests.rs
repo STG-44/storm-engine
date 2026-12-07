@@ -1054,6 +1054,7 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
 fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     let files = inclined_quay_fixture(1.0, -3.0)?;
     write_wave_frames(&files.0)?;
+    write_ring_texture(&files.0)?;
     let animation = files.0.join("RESOURCE/animation/hero.ani");
     let mut descriptor = std::fs::read_to_string(&animation)?;
     descriptor.push_str(
@@ -1068,6 +1069,8 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
         object loc, player, water;
         #event_handler("wave_high", "RaiseWave");
         #event_handler("wave_base", "RestoreWave");
+        #event_handler("erase_swimmer", "EraseSwimmer");
+        void EraseSwimmer() { DeleteClass(&player); }
         void RaiseWave() {
             water.Sea2.Amp1 = 1.0;
             water.MaxSeaHeight = 2.0;
@@ -1101,6 +1104,7 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     engine.register_service(models.clone())?;
     engine.frame(0)?;
     let player = engine.host.entities.first_id("Player").unwrap();
+    let ring_owner = engine.host.entities.first_id("WaterRings").unwrap();
     let sea = engine.host.entities.first_id("sea").unwrap();
     let view = |engine: &crate::Engine| {
         engine
@@ -1122,6 +1126,7 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
         .height;
     let surface_y = height - 0.8 * 1.8;
     assert!(view(&engine).pose.position[1] > height);
+    assert!(engine.host.water_rings_draws().is_empty());
     forward(&mut engine, true);
     for _ in 0..40 {
         engine.frame(100)?;
@@ -1136,6 +1141,7 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     let distance = view(&engine).pose.position[2] - wading[2];
     assert!((0.16..0.20).contains(&distance), "{distance}");
     assert!((1.0..2.0).contains(&models.draws()?[0].character_frame.unwrap()));
+    assert!(!engine.host.water_rings_draws().is_empty());
 
     for _ in 0..50 {
         engine.frame(100)?;
@@ -1202,6 +1208,108 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     );
     assert_eq!(ashore.visual_position(), ashore.pose.position);
     assert_eq!(models.draws()?[0].matrix[13], ashore.pose.position[1]);
+    engine.emit_event("erase_swimmer", &mut event)?;
+    engine.frame(0)?;
+    assert!(!engine.host.entities.is_valid(ring_owner));
+    assert!(engine.host.water_rings_draws().is_empty());
+    Ok(())
+}
+
+fn write_ring_texture(root: &std::path::Path) -> Result<()> {
+    let textures = root.join("RESOURCE/Textures");
+    std::fs::create_dir_all(&textures)?;
+    let mut texture = [0u32, 2, 1, 1, 21, 8].map(u32::to_le_bytes).concat();
+    texture.extend([0xff; 8]);
+    std::fs::write(textures.join("ring.tga.tx"), texture)?;
+    Ok(())
+}
+
+#[test]
+fn native_water_rings_expand_follow_the_surface_and_reuse_expired_slots() -> Result<()> {
+    let files = fixture()?;
+    write_wave_frames(&files.0)?;
+    write_ring_texture(&files.0)?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object water, rings;
+        #event_handler("fill_rings", "Fill");
+        #event_handler("rise", "Rise");
+        #event_handler("erase_rings", "Erase");
+        void Main() {
+            CreateEntity(&water, "sea");
+            LayerAddObject(1, &water, 65530);
+            water.Sea2.Amp1 = 0.4;
+            water.Sea2.Amp2 = 0.0;
+            water.MaxSeaHeight = 2.0;
+            CreateEntity(&rings, "WaterRings");
+            SendMessage(rings, "ffflll", 9.0, 9.0, 0.0, false, false, false);
+        }
+        void Fill() {
+            for (int i = 0; i < 26; i++) {
+                SendMessage(rings, "ffflll", makefloat(i), 3.0, 0.0, false, false, true);
+            }
+        }
+        void Rise() {
+            water.Sea2.Amp1 = 0.8;
+            water.MaxSeaHeight = 2.0;
+        }
+        void Erase() { DeleteClass(&rings); }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let host = NativeHost::new()?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.frame(0)?;
+    assert!(engine.host.water_rings_draws().is_empty());
+    let mut msg = Message::new("", Vec::new())?;
+    engine.emit_event("fill_rings", &mut msg)?;
+    engine.frame(200)?;
+    let initial = engine.host.water_rings_draws();
+    assert_eq!(initial.len(), 1);
+    let vertices = &initial[0].vertices;
+    assert_eq!(vertices.len(), 25 * 9);
+    assert!(vertices.iter().all(|vertex| vertex.alpha == 0.0));
+    assert_eq!(vertices[0].uv, [0.0, 0.0]);
+    assert_eq!(vertices[8].uv, [0.5, 1.0]);
+    assert_eq!(vertices[24 * 9 + 4].position[0], 24.0);
+    let start_xz = |idx: usize| {
+        let [x, _, z] = vertices[idx].position;
+        glam::Vec2::new(x, z)
+    };
+    assert!((start_xz(4).distance(start_xz(1)) - 0.4).abs() < 1e-5);
+    let initial_y = vertices[4].position[1];
+
+    engine.emit_event("rise", &mut msg)?;
+    engine.frame(600)?;
+    let visible = engine.host.water_rings_draws();
+    let center = visible[0].vertices[4];
+    assert_eq!(center.alpha, 50.0 / 255.0);
+    assert!(center.position[1] > initial_y + 0.2);
+    let corner = visible[0].vertices[1].position;
+    assert!(
+        (glam::Vec2::new(corner[0], corner[2]).distance(start_xz(4))
+            - (0.4 + 1.5 * 200.0 / 1400.0))
+            .abs()
+            < 1e-5
+    );
+    engine.frame(600)?;
+    assert_eq!(
+        engine.host.water_rings_draws()[0].vertices[4].alpha,
+        25.0 / 255.0
+    );
+    engine.frame(100)?;
+    assert_eq!(engine.host.water_rings_draws()[0].vertices[4].alpha, 0.0);
+    engine.frame(0)?;
+    assert!(engine.host.water_rings_draws().is_empty());
+
+    engine.emit_event("fill_rings", &mut msg)?;
+    engine.frame(100)?;
+    assert_eq!(engine.host.water_rings_draws()[0].vertices.len(), 25 * 9);
+    engine.emit_event("erase_rings", &mut msg)?;
+    assert!(engine.host.water_rings_draws().is_empty());
     Ok(())
 }
 

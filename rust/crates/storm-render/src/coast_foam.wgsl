@@ -19,3 +19,9 @@ fn fragment(input: Output) -> @location(0) vec4<f32> {
     // The original CoastFoam technique selects the texture RGB and modulates alpha twice.
     return vec4<f32>(foam.rgb, saturate(2.0 * foam.a * input.alpha));
 }
+
+@fragment
+fn ring_fragment(input: Output) -> @location(0) vec4<f32> {
+    let ring = textureSample(foam_image, foam_sampler, input.uv);
+    return vec4<f32>(ring.rgb, ring.a * input.alpha);
+}

@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use std::rc::Rc;
 use storm_core::EntityId;
+use storm_render::model::WaterRingsDraw;
 use storm_render::model::{
     CelestialDraw, CoastFoamDraw, LightningDraw, LocationSpriteDraw, OrbitCamera, RainDraw,
     SkyDraw, SunDraw,
@@ -31,6 +32,7 @@ pub(crate) struct SceneFrame<'a> {
     pub correction: Option<ColorCorrection>,
     pub sea: Option<storm_runtime::sea::Surface>,
     pub coast_foam: Vec<CoastFoamDraw>,
+    pub water_rings: Vec<WaterRingsDraw>,
     pub rain: Vec<RainDraw>,
     pub sun: Vec<SunDraw>,
     pub lightning: Vec<LightningDraw>,
@@ -127,6 +129,7 @@ impl SceneRenderer {
             camera: host.authored_camera(),
             interface: host.interface_draws(),
             coast_foam: host.coast_foam_draws(),
+            water_rings: host.water_rings_draws(),
             rain: host.rain_draws(),
             sun: host.sun_draws(),
             lightning: host.lightning_draws(),
@@ -187,6 +190,7 @@ impl SceneRenderer {
                         frame.sea.as_ref(),
                         AtmosphereDraws {
                             coast_foam: &frame.coast_foam,
+                            water_rings: &frame.water_rings,
                             rain: &frame.rain,
                             sun: &frame.sun,
                             lightning: &frame.lightning,

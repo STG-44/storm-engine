@@ -1,4 +1,4 @@
-use crate::{ControlInput, NativeHost};
+use crate::{ControlInput, NativeHost, character::CharacterEffect};
 use anyhow::{Result, ensure};
 use storm_core::{EntityId, LayerType, Message, Stage, Value as MessageValue};
 use storm_render::Frame;
@@ -434,27 +434,34 @@ impl Engine {
                 &self.host.entities,
                 sea.as_ref(),
             )?;
-            if let Some(effects) = self
+            let location_effects = self
                 .host
                 .location_navigation
                 .as_ref()
                 .and_then(|nav| nav.effects(location))
-            {
-                for [x, y, z] in movement.splashes {
-                    let mut splash = Message::new(
-                        "sffff",
-                        vec![
-                            MessageValue::String("Splashes".into()),
-                            MessageValue::Float(x),
-                            MessageValue::Float(y),
-                            MessageValue::Float(z),
-                            MessageValue::Float(1.0),
-                        ],
-                    )?;
+                .unwrap_or(EntityId::INVALID);
+            for effect in movement.effects {
+                let (target, mut message) = match effect {
+                    CharacterEffect::Ring(ring) => (ring.owner, ring.message()?),
+                    CharacterEffect::Splash([x, y, z]) => (
+                        location_effects,
+                        Message::new(
+                            "sffff",
+                            vec![
+                                MessageValue::String("Splashes".into()),
+                                MessageValue::Float(x),
+                                MessageValue::Float(y),
+                                MessageValue::Float(z),
+                                MessageValue::Float(1.0),
+                            ],
+                        )?,
+                    ),
+                };
+                if self.host.entities.is_valid(target) {
                     world.update(|store| {
                         self.host
                             .entities
-                            .send_message_with_attributes(effects, &mut splash, store)
+                            .send_message_with_attributes(target, &mut message, store)
                     })?;
                 }
             }

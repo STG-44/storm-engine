@@ -14,7 +14,9 @@ mod native_sea;
 mod ocean;
 pub use ocean::OceanRenderer;
 mod coast_foam;
-pub use coast_foam::{CoastFoamDraw, CoastFoamRenderer};
+pub use coast_foam::{
+    CoastFoamDraw, CoastFoamRenderer, SurfaceOverlayVertex, WaterRingRenderer, WaterRingsDraw,
+};
 mod rain;
 pub use rain::{RainBlock, RainDraw, RainRenderer};
 mod sky;
@@ -724,6 +726,7 @@ enum Water<'a> {
 #[derive(Default)]
 pub struct Atmosphere<'a> {
     pub coast_foam: Option<(&'a mut CoastFoamRenderer, &'a [CoastFoamDraw])>,
+    pub water_rings: Option<(&'a mut WaterRingRenderer, &'a [WaterRingsDraw])>,
     pub rain: Option<(&'a mut RainRenderer, &'a [RainDraw])>,
     pub sun: Option<(&'a mut SunRenderer, &'a [SunDraw])>,
     pub lightning: Option<(&'a mut SunRenderer, &'a [LightningDraw])>,
@@ -1722,6 +1725,7 @@ impl ModelScene {
         mut water: Water<'_>,
         Atmosphere {
             coast_foam,
+            water_rings,
             mut rain,
             mut sun,
             mut lightning,
@@ -1785,6 +1789,7 @@ impl ModelScene {
         let painted_sky = sky.as_ref().is_some_and(|(_, draw)| draw.has_textures());
         let sea_horizon = painted_sky && matches!(&water, Water::Configured(..));
         let mut coast_foam = coast_foam.filter(|_| matches!(&water, Water::Configured(..)));
+        let mut water_rings = water_rings.filter(|_| matches!(&water, Water::Configured(..)));
         if let Water::Configured(renderer, surface) = &mut water {
             renderer.prepare(
                 gpu,
@@ -1804,6 +1809,9 @@ impl ModelScene {
                     draws,
                     (*surface).clone(),
                 )?;
+            }
+            if let Some((renderer, draws)) = &mut water_rings {
+                renderer.prepare(gpu, [width, height], seconds, camera, draws)?;
             }
         }
         let atmosphere_depth = scenes.is_empty() && matches!(&water, Water::None);
@@ -1962,6 +1970,9 @@ impl ModelScene {
                 }
             }
             if !particles && let Some((renderer, _)) = &coast_foam {
+                renderer.encode(&mut pass);
+            }
+            if !particles && let Some((renderer, _)) = &water_rings {
                 renderer.encode(&mut pass);
             }
             if !particles && !painted_sky && sky.as_ref().is_none_or(|(_, draw)| draw.celestial) {

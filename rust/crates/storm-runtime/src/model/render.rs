@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
+use storm_render::model::{WaterRingRenderer, WaterRingsDraw};
 use storm_render::{
     Frame, Gpu,
     model::{
@@ -22,6 +23,7 @@ pub struct ModelScenes {
     format: wgpu::TextureFormat,
     ocean: Option<OceanRenderer>,
     coast_foam: Option<CoastFoamRenderer>,
+    water_rings: Option<WaterRingRenderer>,
     rain: Option<RainRenderer>,
     sun: Option<SunRenderer>,
     lightning: Option<SunRenderer>,
@@ -33,6 +35,7 @@ pub struct ModelScenes {
 #[derive(Default)]
 pub struct AtmosphereDraws<'a> {
     pub coast_foam: &'a [CoastFoamDraw],
+    pub water_rings: &'a [WaterRingsDraw],
     pub rain: &'a [RainDraw],
     pub sun: &'a [SunDraw],
     pub lightning: &'a [LightningDraw],
@@ -91,6 +94,7 @@ impl ModelScenes {
             format,
             ocean: None,
             coast_foam: None,
+            water_rings: None,
             rain: None,
             sun: None,
             lightning: None,
@@ -386,6 +390,7 @@ impl ModelScenes {
         sea: Option<&crate::sea::Surface>,
         AtmosphereDraws {
             coast_foam,
+            water_rings,
             rain,
             sun,
             lightning,
@@ -420,6 +425,13 @@ impl ModelScenes {
                 self.coast_foam
                     .get_or_insert_with(|| CoastFoamRenderer::new(gpu, self.format)),
                 coast_foam,
+            )
+        });
+        let water_rings = (ocean.is_some() && !water_rings.is_empty()).then(|| {
+            (
+                self.water_rings
+                    .get_or_insert_with(|| WaterRingRenderer::new(gpu, self.format)),
+                water_rings,
             )
         });
         let rain = (!rain.is_empty()).then(|| {
@@ -485,6 +497,7 @@ impl ModelScenes {
             ocean,
             Atmosphere {
                 coast_foam,
+                water_rings,
                 rain,
                 sun,
                 lightning,

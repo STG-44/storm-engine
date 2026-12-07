@@ -107,6 +107,12 @@ pub(super) struct Motion {
     elapsed: f32,
 }
 
+impl Motion {
+    pub(super) fn running_requested(&self) -> bool {
+        self.input.running
+    }
+}
+
 pub(super) struct Motor {
     profiles: [Option<Profile>; Gait::ACTIONS.len()],
     gait: Gait,

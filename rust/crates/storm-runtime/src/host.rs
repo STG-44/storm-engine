@@ -45,6 +45,7 @@ pub struct NativeHost {
     pub(crate) interfaces: Option<Interfaces>,
     pub(crate) back_scenes: Option<crate::back_scene::BackScenes>,
     pub(crate) coast_foams: Option<crate::coast_foam::CoastFoams>,
+    pub(crate) water_rings: Option<crate::water_rings::WaterRings>,
     pub(crate) seas: Option<crate::sea::Seas>,
     pub(crate) grass: Option<crate::grass::Grass>,
     pub(crate) animals: Option<crate::animals::Animals>,
@@ -112,6 +113,7 @@ impl NativeHost {
             location_navigation: None,
             location_cameras: None,
             coast_foams: None,
+            water_rings: None,
             ships: None,
             ship_lights: None,
             weather: None,
@@ -208,6 +210,11 @@ impl NativeHost {
         self.coast_foams
             .as_ref()
             .map_or_else(Vec::new, |foams| foams.draws())
+    }
+    pub fn water_rings_draws(&self) -> Vec<storm_render::model::WaterRingsDraw> {
+        self.water_rings.as_ref().map_or_else(Vec::new, |rings| {
+            rings.draws(|id| self.entities.is_valid(id))
+        })
     }
     pub fn sea_draw(&self) -> Option<crate::sea::Surface> {
         self.seas.as_ref()?.draw()
