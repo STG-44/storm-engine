@@ -574,6 +574,27 @@ fn quay_fixture() -> Result<Files> {
     Ok(files)
 }
 
+fn inclined_quay_fixture(high: f32, low: f32) -> Result<Files> {
+    let files = quay_fixture()?;
+    let path = files.0.join("RESOURCE/MODELS/quay.ptc");
+    let mut patch = std::fs::read(&path)?;
+    patch[56..60].copy_from_slice(&low.to_le_bytes());
+    patch[68..72].copy_from_slice(&high.to_le_bytes());
+    let vertices_start = 76 + 2 * 16;
+    for (i, y) in [high, high, low, low].into_iter().enumerate() {
+        let y_offset = vertices_start + i * 12 + 4;
+        patch[y_offset..y_offset + 4].copy_from_slice(&y.to_le_bytes());
+    }
+    let normal = glam::Vec3::new(0.0, 1.0, (high - low) / 10.0).normalize();
+    let normal_start = vertices_start + 4 * 12;
+    for (i, component) in normal.to_array().into_iter().enumerate() {
+        let offset = normal_start + i * 4;
+        patch[offset..offset + 4].copy_from_slice(&component.to_le_bytes());
+    }
+    std::fs::write(path, patch)?;
+    Ok(files)
+}
+
 fn animated_animal_fixture(resource: &std::path::Path, model: &str, actions: &str) -> Result<()> {
     std::fs::create_dir_all(resource.join("MODELS/Animals"))?;
     std::fs::create_dir_all(resource.join("Textures/Animals"))?;
@@ -1030,22 +1051,166 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
 }
 
 #[test]
+fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
+    let files = inclined_quay_fixture(1.0, -3.0)?;
+    write_wave_frames(&files.0)?;
+    let animation = files.0.join("RESOURCE/animation/hero.ani");
+    let mut descriptor = std::fs::read_to_string(&animation)?;
+    descriptor.push_str(
+        "\n[quay_stroke]\nstart_time=2\nend_time=3\nspeed=0.35\nloop=false\n\
+         data=\"Blend time\",\"0.4\"\ndata=\"Walk speed\",\"0.8\"\n\
+         data=\"Turn speed\",\"5.5\"\n",
+    );
+    std::fs::write(animation, descriptor)?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, water;
+        #event_handler("wave_high", "RaiseWave");
+        #event_handler("wave_base", "RestoreWave");
+        void RaiseWave() {
+            water.Sea2.Amp1 = 1.0;
+            water.MaxSeaHeight = 2.0;
+        }
+        void RestoreWave() {
+            water.Sea2.Amp1 = 0.8;
+            water.MaxSeaHeight = 2.0;
+        }
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            CreateEntity(&water, "sea");
+            LayerAddObject(1, &water, 65530);
+            water.Sea2.Amp1 = 0.8;
+            water.Sea2.Amp2 = 0.0;
+            water.MaxSeaHeight = 2.0;
+            player.actions.swim = "quay_stroke";
+            CreateEntity(&player, "Player");
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lffff", 30211, 2.0, 0.0, 1.0, 0.0);
+            MapControl(CreateControl("ChrForward"), 87);
+            MapControl(CreateControl("ChrTurnH"), 256);
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let player = engine.host.entities.first_id("Player").unwrap();
+    let sea = engine.host.entities.first_id("sea").unwrap();
+    let view = |engine: &crate::Engine| {
+        engine
+            .host
+            .characters
+            .as_ref()
+            .unwrap()
+            .view(player)
+            .unwrap()
+    };
+    let forward = |engine: &mut crate::Engine, pressed| {
+        engine.control_input(crate::ControlInput::Button { code: 87, pressed });
+    };
+    let height = engine
+        .host
+        .sea_surface(sea)
+        .unwrap()
+        .sample(2.0, 1.0)?
+        .height;
+    let surface_y = height - 0.8 * 1.8;
+    assert!(view(&engine).pose.position[1] > height);
+    forward(&mut engine, true);
+    for _ in 0..40 {
+        engine.frame(100)?;
+        if view(&engine).pose.position[2] >= 3.0 {
+            break;
+        }
+    }
+    let wading = view(&engine).pose.position;
+    assert!((3.0..3.5).contains(&wading[2]));
+    assert_eq!(view(&engine).visual_position(), wading);
+    engine.frame(100)?;
+    let distance = view(&engine).pose.position[2] - wading[2];
+    assert!((0.16..0.20).contains(&distance), "{distance}");
+    assert!((1.0..2.0).contains(&models.draws()?[0].character_frame.unwrap()));
+
+    for _ in 0..50 {
+        engine.frame(100)?;
+        if (view(&engine).visual_position()[1] - surface_y).abs() < 1e-4 {
+            break;
+        }
+    }
+    let swimming = view(&engine);
+    assert!(swimming.pose.position[1] < surface_y);
+    assert!((swimming.visual_position()[1] - surface_y).abs() < 1e-4);
+    let y = models.draws()?[0].matrix[13];
+    assert!((y - surface_y).abs() < 1e-4);
+
+    forward(&mut engine, false);
+    for _ in 0..6 {
+        engine.frame(100)?;
+    }
+    let stroke_start = view(&engine).pose.position[2];
+    let mut stroke_restarted = false;
+    for _ in 0..5 {
+        engine.frame(100)?;
+        let frame = models.draws()?[0].character_frame.unwrap();
+        assert!((2.0..=3.0).contains(&frame));
+        stroke_restarted |= frame < 2.95;
+    }
+    assert!(stroke_restarted);
+    assert!((view(&engine).pose.position[2] - stroke_start - 0.4).abs() < 1e-4);
+
+    let mut event = Message::new("", vec![])?;
+    for (name, raised) in [("wave_high", true), ("wave_base", false)] {
+        engine.emit_event(name, &mut event)?;
+        for _ in 0..10 {
+            engine.frame(100)?;
+            let y = view(&engine).visual_position()[1];
+            if (raised && y > surface_y + 0.08) || (!raised && (y - surface_y).abs() < 1e-4) {
+                break;
+            }
+        }
+        let [x, y, z] = view(&engine).visual_position();
+        let wave = engine.host.sea_surface(sea).unwrap().sample(x, z)?.height;
+        assert!((y - (wave - 0.8 * 1.8)).abs() < 1e-4);
+        assert!((models.draws()?[0].matrix[13] - y).abs() < 1e-4);
+    }
+
+    for _ in 0..11 {
+        engine.control_input(crate::ControlInput::MouseMotion { x: 30.0, y: 0.0 });
+        engine.frame(100)?;
+    }
+    engine.frame(100)?;
+    assert!(view(&engine).pose.angle.cos() < -0.95);
+    forward(&mut engine, true);
+    for _ in 0..65 {
+        engine.frame(100)?;
+        let character = view(&engine);
+        if character.pose.position[1] > height {
+            break;
+        }
+    }
+    let ashore = view(&engine);
+    assert!(
+        ashore.pose.position[1] > height,
+        "{:?}",
+        ashore.pose.position
+    );
+    assert_eq!(ashore.visual_position(), ashore.pose.position);
+    assert_eq!(models.draws()?[0].matrix[13], ashore.pose.position[1]);
+    Ok(())
+}
+
+#[test]
 fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surface() -> Result<()> {
-    let files = quay_fixture()?;
+    let files = inclined_quay_fixture(2.0, -2.0)?;
     write_wave_frames(&files.0)?;
     let resource = files.0.join("RESOURCE");
     let models_dir = resource.join("MODELS");
-    let mut patch = std::fs::read(models_dir.join("quay.ptc"))?;
-    patch[56..60].copy_from_slice(&(-2.0_f32).to_le_bytes());
-    patch[68..72].copy_from_slice(&2.0_f32.to_le_bytes());
-    let vertices_start = 76 + 2 * 16;
-    for (i, y) in [2.0_f32, 2.0, -2.0, -2.0].into_iter().enumerate() {
-        let y_offset = vertices_start + i * 12 + 4;
-        patch[y_offset..y_offset + 4].copy_from_slice(&y.to_le_bytes());
-    }
-    let normal_z = vertices_start + 4 * 12 + 8;
-    patch[normal_z..normal_z + 4].copy_from_slice(&0.4_f32.to_le_bytes());
-    std::fs::write(models_dir.join("quay.ptc"), patch)?;
     std::fs::copy(
         models_dir.join("locators.gm"),
         models_dir.join("quay_jump.gm"),

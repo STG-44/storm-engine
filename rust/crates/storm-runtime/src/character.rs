@@ -5,6 +5,7 @@ mod jump;
 mod movement;
 mod proximity;
 mod supervisor;
+mod swimming;
 
 use crate::{
     GameDirectory, NativeHost,
@@ -30,6 +31,7 @@ use storm_core::{
     EntityMessage, Message, ScriptScalar, Stage, Value,
 };
 use storm_formats::{geometry::Geometry, location_patch::LocationPatch};
+use swimming::WaterState;
 
 const BLADE_HAND: i32 = 21011;
 const SET_MODEL: i32 = 30200;
@@ -91,21 +93,26 @@ pub(crate) struct CharacterView {
     animation: Rc<CharacterAnimation>,
     frame: f32,
     render_angle: f32,
+    water: WaterState,
 }
 
 impl CharacterView {
+    pub(crate) fn visual_position(&self) -> [f32; 3] {
+        self.water.float_pose(self.pose).position
+    }
+
     pub(crate) fn eyes(&self) -> [f32; 3] {
         let eye = self.animation.skinning().attachment_matrices(
             self.frame,
             pose_matrix(Pose {
+                position: self.visual_position(),
                 angle: self.render_angle,
-                ..self.pose
             }),
             [self.head],
         )[0];
         eye.map_or_else(
             || {
-                let [x, y, z] = self.pose.position;
+                let [x, y, z] = self.visual_position();
                 [x, y + 1.8, z]
             },
             |matrix| std::array::from_fn(|axis| matrix[12 + axis] - 0.3 * matrix[8 + axis]),
@@ -158,6 +165,7 @@ impl Characters {
                     player,
                     motor: Motor::default(),
                     jump: None,
+                    water: WaterState::default(),
                     travel: None,
                     tasks: Vec::new(),
                     fight_locked: false,
@@ -242,9 +250,15 @@ impl Characters {
         let mut steps = Vec::with_capacity(actors.len());
         let mut result = CharacterStep::default();
         for (id, actor) in actors {
-            let (motion, notice) = actor
-                .try_borrow_mut()?
-                .prepare_move(patch, controls, elapsed, manager);
+            let (motion, notice) = {
+                let mut actor = actor.try_borrow_mut()?;
+                let (mut motion, notice) = actor.prepare_move(patch, controls, elapsed, manager);
+                if let Some(splash) = actor.advance_jump(elapsed, sea)? {
+                    result.splashes.push(splash);
+                }
+                actor.advance_water(motion.as_mut(), elapsed, sea)?;
+                (motion, notice)
+            };
             if let Some(notice) = notice {
                 result.events.push(notice.with_actor(id)?);
             }
@@ -257,9 +271,6 @@ impl Characters {
         );
         for (id, actor, motion) in steps {
             let mut actor = actor.try_borrow_mut()?;
-            if let Some(splash) = actor.advance_jump(elapsed, sea)? {
-                result.splashes.push(splash);
-            }
             if let Some(notice) = actor.finish_move(patch.map(Rc::as_ref), motion, delta)? {
                 result.events.push(notice.with_actor(id)?);
             }
@@ -535,6 +546,7 @@ struct Actor {
     player: bool,
     motor: Motor,
     jump: Option<Jump>,
+    water: WaterState,
     travel: Option<Travel>,
     tasks: Vec<Task>,
     fight_locked: bool,
@@ -614,6 +626,7 @@ impl Actor {
     fn can_change_fight_mode(&self, fighting: bool) -> bool {
         self.fighting != fighting
             && !self.fight_locked
+            && !self.water.is_swimming()
             && (self.fight_unarmed || self.equipment.saber_equipped())
             && self.model.as_ref().is_none_or(|model| {
                 model.jump.is_none()
@@ -760,6 +773,7 @@ impl Actor {
                 animation: model.source.clone(),
                 frame: model.frame(),
                 render_angle: self.render_pose().angle,
+                water: self.water,
             };
             self.characters
                 .0
@@ -770,7 +784,7 @@ impl Actor {
     }
 
     fn render_pose(&self) -> Pose {
-        self.motor.render_pose(self.pose)
+        self.motor.render_pose(self.water.float_pose(self.pose))
     }
 
     fn load_model(
@@ -818,7 +832,7 @@ impl Actor {
                 models.set_location_lights(id, lights)?;
             }
             models.set_character_frame(id, model.frame())?;
-            models.set_matrix(id, pose_matrix(self.pose))?;
+            models.set_matrix(id, pose_matrix(self.water.float_pose(self.pose)))?;
             context.manager.add_to_layer(REALIZE, id, 20)?;
             context.manager.add_to_layer(SUN_TRACE, id, 10)?;
             Ok(())
@@ -861,6 +875,7 @@ impl Actor {
         }
         self.motor.teleport();
         self.jump = None;
+        self.water = WaterState::default();
         self.pose = pose;
         self.published = true;
         self.publish_view();
@@ -937,7 +952,8 @@ impl Actor {
         }
         let pose = Pose { angle, ..self.pose };
         if let Some(model) = &self.model {
-            self.models()?.set_matrix(model.id, pose_matrix(pose))?;
+            self.models()?
+                .set_matrix(model.id, pose_matrix(self.water.float_pose(pose)))?;
         }
         self.pose = pose;
         self.publish_view();
@@ -1114,6 +1130,7 @@ impl Actor {
             let surface = sea.sample(x, z)?.height;
             if surface > y + 0.01 {
                 jump.entered_water = true;
+                self.water.enter_from_jump(surface);
                 splash = Some([x, surface - 0.01, z]);
             }
         }
@@ -1124,6 +1141,28 @@ impl Actor {
             self.motor.teleport();
         }
         Ok(splash)
+    }
+
+    fn advance_water(
+        &mut self,
+        motion: Option<&mut Motion>,
+        elapsed: f32,
+        sea: Option<&crate::sea::Surface>,
+    ) -> Result<()> {
+        if !self.published {
+            return Ok(());
+        }
+        let position = motion.as_ref().map_or_else(
+            || Vec3::from_array(self.pose.position),
+            |motion| motion.body.position,
+        );
+        let drift = self.water.advance(position, elapsed, sea)?;
+        if let Some(motion) = motion {
+            motion.body.position += drift;
+        } else if self.jump.is_some() {
+            self.pose.position = (position + drift).to_array();
+        }
+        Ok(())
     }
 
     fn prepare_move(
@@ -1277,7 +1316,8 @@ impl Actor {
         let mut touching = false;
         if let (Some(patch), Some(motion)) = (patch, motion) {
             touching = motion.body.touching;
-            self.motor.finish(model, &mut self.pose, patch, motion);
+            self.motor
+                .finish(model, &mut self.pose, patch, motion, self.water);
         }
         let elapsed = delta as f32 * 0.001;
         let mut notice = None;
@@ -1294,7 +1334,8 @@ impl Actor {
             } else {
                 self.contact_time = (self.contact_time - elapsed * 0.1).max(0.0);
             }
-            models.set_matrix(model.id, pose_matrix(self.motor.render_pose(self.pose)))?;
+            let pose = self.motor.render_pose(self.water.float_pose(self.pose));
+            models.set_matrix(model.id, pose_matrix(pose))?;
             self.active_seconds += f64::from(delta) * 0.001;
         }
         if let Some(jump) = &mut model.jump {

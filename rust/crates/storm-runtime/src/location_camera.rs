@@ -236,7 +236,7 @@ impl Camera {
         elapsed: f32,
         collisions: Option<(&crate::location::LocationCollisions, EntityId)>,
     ) -> (Shot, bool) {
-        let character_pos = Vec3::from_array(character.pose.position);
+        let character_pos = Vec3::from_array(character.visual_position());
         let focus = character_pos + Vec3::Y * LOOK_HEIGHT;
         let old_tilt = self.tilt;
         let vertical_axis = -0.05 * controls.mouse_axis("ChrCamTurnV").unwrap_or_default();

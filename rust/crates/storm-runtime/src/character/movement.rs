@@ -1,5 +1,5 @@
 //! PC movement inputs, authored locomotion actions and ground contact.
-use super::{Playback, Pose, Travel, supervisor::Body};
+use super::{Playback, Pose, Travel, supervisor::Body, swimming::WaterState};
 use crate::{character_animation::Action, controls::Controls, location::walk};
 use glam::Vec3;
 use std::{
@@ -64,11 +64,12 @@ enum Gait {
     BackDown,
     FightWalk,
     FightRun,
+    Swim,
     Idle,
 }
 
 impl Gait {
-    const ACTIONS: [(&str, &str); 10] = [
+    const ACTIONS: [(&str, &str); 11] = [
         ("walk", "walk"),
         ("backwalk", "back walk"),
         ("run", "run"),
@@ -79,6 +80,7 @@ impl Gait {
         ("stsDownBack", "back stairs down"),
         ("fightwalk", "fight walk"),
         ("fightrun", "fight run"),
+        ("swim", "swim"),
     ];
 }
 
@@ -152,19 +154,22 @@ impl Motor {
                 .and_then(|group| store.value(group, Some(key)))
                 .filter(|name| !name.is_empty());
             let name = override_name.unwrap_or(default);
-            *profile = model.source.action(name).map(|action| {
-                let [speed, blend, turn] = model.source.action_data(
-                    Some(name),
-                    ["Walk speed", "Blend time", "Turn speed"],
-                    [0.0, 0.2, self.default_turn],
-                );
-                Profile {
-                    action,
-                    speed,
-                    blend: blend.max(0.0),
-                    turn: turn.max(0.0),
-                }
-            });
+            *profile = model
+                .source
+                .action_with_loop_default(name, key == "swim")
+                .map(|action| {
+                    let [speed, blend, turn] = model.source.action_data(
+                        Some(name),
+                        ["Walk speed", "Blend time", "Turn speed"],
+                        [0.0, 0.2, self.default_turn],
+                    );
+                    Profile {
+                        action,
+                        speed,
+                        blend: blend.max(0.0),
+                        turn: turn.max(0.0),
+                    }
+                });
         }
         self.stop(model);
         self.no_blend = 1.0;
@@ -245,6 +250,7 @@ impl Motor {
         pose: &mut Pose,
         patch: &LocationPatch,
         motion: Motion,
+        water: WaterState,
     ) {
         let Motion {
             body,
@@ -260,22 +266,25 @@ impl Motor {
         let step = walk::advance(patch, node, start, goal);
         self.node = Some(step.node);
         pose.position = step.position.to_array();
-        if step.bearing {
+        if step.bearing || water.is_swimming() {
             self.vy = 0.0;
         }
         let normal =
             Vec3::from_array(patch.normals[usize::from(patch.triangles[step.node].normal)]);
         self.slope += (normal.y - self.slope) * (elapsed * 10.0).min(1.0);
         self.no_blend = (self.no_blend - elapsed).max(0.0);
-        let gait = if !body.moving {
+        let running = input.running && water.can_run();
+        let gait = if water.is_swimming() {
+            Gait::Swim
+        } else if !body.moving {
             Gait::Idle
         } else if fighting {
-            if input.running {
+            if running {
                 Gait::FightRun
             } else {
                 Gait::FightWalk
             }
-        } else if input.running {
+        } else if running {
             if input.back { Gait::BackRun } else { Gait::Run }
         } else if self.slope > 0.9 {
             if input.back {
@@ -341,6 +350,12 @@ impl Motor {
 
     fn select(&mut self, gait: Gait, model: &mut Playback) {
         if self.gait == gait {
+            if gait == Gait::Swim
+                && let Some(action) = model.travel.filter(|action| !action.repeat)
+                && model.seconds * model.source.skeleton.fps * action.speed >= action.span()
+            {
+                model.seconds = 0.0;
+            }
             return;
         }
         self.gait = gait;
