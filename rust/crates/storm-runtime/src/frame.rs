@@ -444,6 +444,12 @@ impl Engine {
                 .unwrap_or(EntityId::INVALID);
             for effect in movement.effects {
                 let (target, mut message) = match effect {
+                    CharacterEffect::Sound(name) => {
+                        let Some(sound) = self.host.entities.first_id("Sound") else {
+                            continue;
+                        };
+                        (sound, crate::sound::character_sound_message(name)?)
+                    }
                     CharacterEffect::Ring(ring) => (ring.owner, ring.message()?),
                     CharacterEffect::Splash([x, y, z]) => (
                         location_effects,

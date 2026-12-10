@@ -98,7 +98,7 @@ impl CharacterAnimation {
             .fold(action.span(), f32::min)
     }
 
-    fn action_events<'a>(
+    pub(crate) fn action_events<'a>(
         &'a self,
         name: &'a str,
         action: Action,

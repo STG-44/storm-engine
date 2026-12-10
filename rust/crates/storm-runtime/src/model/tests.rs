@@ -1,7 +1,9 @@
 use super::*;
 use crate::{Engine, Phase};
 use std::{
+    cell::RefCell,
     path::PathBuf,
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 use storm_core::{AttributeStore, Value as Field};
@@ -942,10 +944,19 @@ fn location_detectors_deliver_native_entry_dwell_and_exit_messages() -> Result<(
 #[test]
 fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Result<()> {
     let files = quay_fixture()?;
+    let animation = files.0.join("RESOURCE/animation/hero.ani");
+    let descriptor = std::fs::read_to_string(&animation)?
+        .replace("[walk]", "[walk]\nevent=\"LStep\",0%,normal")
+        .replace("[run]", "[run]\nevent=\"RStep\",0%,normal")
+        .replace(
+            "[back walk]",
+            "[back walk]\nevent=\"LStep\",100%,reverse\nevent=\"swim\",100%,normal",
+        );
+    std::fs::write(animation, descriptor)?;
     std::fs::write(
         files.0.join("main.c"),
         r#"
-        object loc, player, visitor;
+        object loc, player, visitor, sound;
         #event_handler("place", "Place");
         #event_handler("dialog", "Dialog");
         #event_handler("replace_location", "ReplaceLocation");
@@ -957,6 +968,7 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
             SendMessage(player,"lffff",30211,2.0,0.0,2.0,0.0);
         }
         void Main() {
+            CreateEntity(&sound, "Sound");
             Spawn();
             CreateEntity(&visitor,"NPCharacter");
             MapControl(CreateControl("ChrForward"),87);
@@ -972,6 +984,7 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
     )?;
     let game = GameDirectory::open(&files.0)?;
     let mut host = NativeHost::new()?;
+    let sounds = record_character_sounds(&mut host)?;
     let models = Models::register(&mut host, game.clone())?;
     let mut engine =
         crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
@@ -993,6 +1006,7 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
     button(&mut engine, 16, true);
     button(&mut engine, 87, true);
     engine.frame(0)?;
+    assert!(sounds.borrow().is_empty());
     frames(&mut engine, 3, 100)?;
     let walk = position(&engine);
     assert!(
@@ -1002,12 +1016,16 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
         models.draws()?[0].character_frame
     );
     assert!((1.0..2.0).contains(&models.draws()?[0].character_frame.unwrap()));
+    assert_eq!(sounds.borrow().as_slice(), ["step_grass"; 3]);
+    sounds.borrow_mut().clear();
     button(&mut engine, 16, false);
     engine.frame(0)?;
     frames(&mut engine, 3, 100)?;
     let run = position(&engine);
     assert!(run.position[2] - walk.position[2] > 1.1);
     assert!((2.0..3.0).contains(&models.draws()?[0].character_frame.unwrap()));
+    assert_eq!(sounds.borrow().as_slice(), ["run_grass"; 3]);
+    sounds.borrow_mut().clear();
     button(&mut engine, 87, false);
     button(&mut engine, 83, true);
     button(&mut engine, 16, true);
@@ -1016,6 +1034,7 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
     let reversing = position(&engine);
     frames(&mut engine, 3, 100)?;
     assert!(position(&engine).position[2] < reversing.position[2]);
+    assert_eq!(sounds.borrow().as_slice(), ["step_grass"; 5]);
 
     engine.emit_event("place", &mut Message::new("", vec![])?)?;
     button(&mut engine, 83, false);
@@ -1052,23 +1071,63 @@ fn native_pc_controls_move_and_animate_the_player_on_a_connected_patch() -> Resu
     Ok(())
 }
 
+fn record_character_sounds(host: &mut crate::NativeHost) -> Result<Rc<RefCell<Vec<String>>>> {
+    struct SoundRecorder(Rc<RefCell<Vec<String>>>);
+
+    impl storm_core::Entity for SoundRecorder {
+        fn process_message(&mut self, message: &mut Message) -> Result<u64> {
+            assert_eq!(message.long()?, 77003);
+            let alias = message.string()?.to_owned();
+            assert_eq!(message.long()?, 1);
+            self.0.borrow_mut().push(alias);
+            Ok(1)
+        }
+    }
+
+    let sounds = Rc::new(RefCell::new(Vec::new()));
+    let receiver = Rc::clone(&sounds);
+    assert!(
+        host.entities
+            .register_class("Sound", move || Ok(Box::new(SoundRecorder(Rc::clone(
+                &receiver
+            )))))?
+    );
+    Ok(sounds)
+}
+
 #[test]
 fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     let files = inclined_quay_fixture(1.0, -3.0)?;
     write_wave_frames(&files.0)?;
     write_ring_texture(&files.0)?;
+    let patch_path = files.0.join("RESOURCE/MODELS/quay.ptc");
+    let mut patch = std::fs::read(&patch_path)?;
+    patch[8..12].copy_from_slice(b"1.01");
+    let mut materials = [0u8; 260];
+    materials[..4].copy_from_slice(&1u32.to_le_bytes());
+    materials[4..12].copy_from_slice(b"sNd_WoOd");
+    patch.extend(materials);
+    std::fs::write(patch_path, patch)?;
     let animation = files.0.join("RESOURCE/animation/hero.ani");
-    let mut descriptor = std::fs::read_to_string(&animation)?;
+    let mut descriptor = std::fs::read_to_string(&animation)?
+        .replace(
+            "[walk]",
+            "[walk]\nspeed=0.45\nevent=\"LStep\",25%,normal\nevent=\"RStep\",40%,normal",
+        )
+        .replace(
+            "[run]",
+            "[run]\nspeed=0.45\nevent=\"LStep\",25%,normal\nevent=\"RStep\",40%,normal",
+        );
     descriptor.push_str(
         "\n[quay_stroke]\nstart_time=2\nend_time=3\nspeed=0.35\nloop=false\n\
          data=\"Blend time\",\"0.4\"\ndata=\"Walk speed\",\"0.8\"\n\
-         data=\"Turn speed\",\"5.5\"\n",
+         data=\"Turn speed\",\"5.5\"\nevent=\"swim\",25%,normal\n",
     );
     std::fs::write(animation, descriptor)?;
     std::fs::write(
         files.0.join("main.c"),
         r#"
-        object loc, player, water;
+        object loc, player, water, sound;
         #event_handler("wave_high", "RaiseWave");
         #event_handler("wave_base", "RestoreWave");
         #event_handler("erase_swimmer", "EraseSwimmer");
@@ -1082,6 +1141,7 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
             water.MaxSeaHeight = 2.0;
         }
         void Main() {
+            CreateEntity(&sound, "Sound");
             CreateEntity(&loc, "location");
             SendMessage(loc, "ls", 30120, "quay");
             CreateEntity(&water, "sea");
@@ -1100,6 +1160,7 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     )?;
     let game = GameDirectory::open(&files.0)?;
     let mut host = NativeHost::new()?;
+    let sounds = record_character_sounds(&mut host)?;
     let models = Models::register(&mut host, game.clone())?;
     let mut engine =
         crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
@@ -1129,7 +1190,17 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     let surface_y = height - 0.8 * 1.8;
     assert!(view(&engine).pose.position[1] > height);
     assert!(engine.host.water_rings_draws().is_empty());
+    assert!(sounds.borrow().is_empty());
     forward(&mut engine, true);
+    engine.frame(0)?;
+    engine.frame(100)?;
+    assert_eq!(
+        sounds.borrow().as_slice(),
+        ["run_wood"],
+        "position {:?}, clip frame {:?}",
+        view(&engine).pose.position,
+        models.draws()?[0].character_frame
+    );
     for _ in 0..40 {
         engine.frame(100)?;
         if view(&engine).pose.position[2] >= 3.0 {
@@ -1144,6 +1215,18 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     assert!((0.16..0.20).contains(&distance), "{distance}");
     assert!((1.0..2.0).contains(&models.draws()?[0].character_frame.unwrap()));
     assert!(!engine.host.water_rings_draws().is_empty());
+    {
+        let sounds = sounds.borrow();
+        assert!(
+            sounds.iter().any(|alias| alias == "step_water"),
+            "{sounds:?}"
+        );
+        assert!(
+            sounds
+                .iter()
+                .all(|alias| matches!(alias.as_str(), "run_wood" | "step_water"))
+        );
+    }
 
     for _ in 0..50 {
         engine.frame(100)?;
@@ -1158,6 +1241,7 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     assert!((y - surface_y).abs() < 1e-4);
 
     forward(&mut engine, false);
+    sounds.borrow_mut().clear();
     for _ in 0..6 {
         engine.frame(100)?;
     }
@@ -1171,6 +1255,13 @@ fn native_player_wades_swims_and_walks_back_out_of_the_sea() -> Result<()> {
     }
     assert!(stroke_restarted);
     assert!((view(&engine).pose.position[2] - stroke_start - 0.4).abs() < 1e-4);
+    {
+        let sounds = sounds.borrow();
+        assert!(
+            sounds.len() >= 3 && sounds.iter().all(|alias| alias == "swiming"),
+            "{sounds:?}"
+        );
+    }
 
     let mut event = Message::new("", vec![])?;
     for (name, raised) in [("wave_high", true), ("wave_base", false)] {
@@ -1461,7 +1552,7 @@ fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surfac
     std::fs::write(
         files.0.join("main.c"),
         r#"
-        object loc, player, water;
+        object loc, player, water, sound;
         #event_handler("enable_jump", "Enable");
         #event_handler("disable_swimming", "DisableSwimming");
         #event_handler("remove_jump", "RemoveJump");
@@ -1472,6 +1563,7 @@ fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surfac
             SendMessage(player, "lffff", 30211, 2.0, 0.0, 4.5, 0.0);
         }
         void Main() {
+            CreateEntity(&sound, "Sound");
             CreateEntity(&loc, "location");
             SendMessage(loc, "ls", 30120, "quay");
             CreateEntity(&water, "sea");
@@ -1488,6 +1580,7 @@ fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surfac
     )?;
     let game = GameDirectory::open(&files.0)?;
     let mut host = NativeHost::new()?;
+    let sounds = record_character_sounds(&mut host)?;
     let models = Models::register(&mut host, game.clone())?;
     let mut engine =
         crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
@@ -1562,6 +1655,7 @@ fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surfac
     assert!(engine.host.character_splashes_draw().is_none());
     engine.frame(100)?;
     assert_eq!(models.draws()?[0].character_frame, Some(2.0));
+    assert!(sounds.borrow().is_empty());
 
     let mut saw_splash = false;
     for _ in 0..17 {
@@ -1589,6 +1683,7 @@ fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surfac
     let landed = position(&engine);
     assert!(landed[1] < -0.2 && landed[2] > 7.5, "{landed:?}");
     assert!(engine.host.character_splashes_draw().is_none());
+    assert_eq!(sounds.borrow().as_slice(), ["jump_water"]);
 
     button(&mut engine, false);
     engine.frame(100)?;
@@ -1599,6 +1694,7 @@ fn native_jump_uses_the_location_patch_and_triggers_one_splash_at_the_sea_surfac
         assert!(engine.host.character_splashes_draw().is_none());
     }
     assert!((position(&engine)[2] - landed[2]).abs() < 0.001);
+    assert_eq!(sounds.borrow().as_slice(), ["jump_water", "jump"]);
     engine.emit_event("remove_jump", &mut event)?;
     assert!(
         engine

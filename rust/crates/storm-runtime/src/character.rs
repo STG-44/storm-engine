@@ -258,9 +258,7 @@ impl Characters {
             let (motion, notice) = {
                 let mut actor = actor.try_borrow_mut()?;
                 let (mut motion, notice) = actor.prepare_move(patch, controls, elapsed, manager);
-                if let Some(splash) = actor.advance_jump(elapsed, swimming_sea)? {
-                    result.effects.push(CharacterEffect::Splash(splash));
-                }
+                actor.advance_jump(elapsed, swimming_sea, &mut result.effects)?;
                 if let Some(ring) = actor.advance_water(motion.as_mut(), elapsed, swimming_sea)? {
                     result.effects.push(CharacterEffect::Ring(ring));
                 }
@@ -278,7 +276,14 @@ impl Characters {
         );
         for (id, actor, motion) in steps {
             let mut actor = actor.try_borrow_mut()?;
-            if let Some(notice) = actor.finish_move(patch.map(Rc::as_ref), motion, delta, sea)? {
+            if let Some(notice) = actor.finish_move(
+                patch.map(Rc::as_ref),
+                motion,
+                delta,
+                sea,
+                swimming_sea,
+                &mut result.effects,
+            )? {
                 result.events.push(notice.with_actor(id)?);
             }
             actor.check_detectors(elapsed, &mut result.events)?;
@@ -656,6 +661,7 @@ pub(crate) struct CharacterStep {
 }
 
 pub(crate) enum CharacterEffect {
+    Sound(&'static str),
     Splash([f32; 3]),
     Ring(RingRequest),
 }
@@ -1172,14 +1178,18 @@ impl Actor {
         self.jump = Some(jump);
     }
 
-    fn advance_jump(&mut self, seconds: f32, sea: Option<&Surface>) -> Result<Option<[f32; 3]>> {
+    fn advance_jump(
+        &mut self,
+        seconds: f32,
+        sea: Option<&Surface>,
+        effects: &mut Vec<CharacterEffect>,
+    ) -> Result<()> {
         let Some(jump) = &mut self.jump else {
-            return Ok(None);
+            return Ok(());
         };
         if seconds == 0.0 {
-            return Ok(None);
+            return Ok(());
         }
-        let mut splash = None;
         if !jump.entered_water
             && self
                 .model
@@ -1192,16 +1202,20 @@ impl Actor {
             if surface > y + 0.01 {
                 jump.entered_water = true;
                 self.water.enter_from_jump(surface);
-                splash = Some([x, surface - 0.01, z]);
+                effects.push(CharacterEffect::Sound("jump_water"));
+                effects.push(CharacterEffect::Splash([x, surface - 0.01, z]));
             }
         }
         let (position, landed) = jump.advance(seconds);
         self.pose.position = position.to_array();
         if landed {
+            if !jump.entered_water {
+                effects.push(CharacterEffect::Sound("jump"));
+            }
             self.jump = None;
             self.motor.teleport();
         }
-        Ok(splash)
+        Ok(())
     }
 
     fn advance_water(
@@ -1383,6 +1397,8 @@ impl Actor {
         motion: Option<Motion>,
         delta: u32,
         sea: Option<&Surface>,
+        swimming_sea: Option<&Surface>,
+        effects: &mut Vec<CharacterEffect>,
     ) -> Result<Option<CharacterNotice>> {
         let (Some(model), Some(models)) = (&mut self.model, &self.models) else {
             return Ok(None);
@@ -1424,6 +1440,16 @@ impl Actor {
                 stance.transferred = true;
             }
         } else {
+            if self.motor.queue_movement_sounds(model, elapsed, effects)
+                && !self.water.is_swimming()
+            {
+                let [x, y, z] = self.pose.position;
+                let name = match swimming_sea {
+                    Some(sea) if sea.sample(x, z)?.height > y => "step_water",
+                    _ => self.motor.ground_step_sound(patch),
+                };
+                effects.push(CharacterEffect::Sound(name));
+            }
             model.seconds += elapsed;
         }
         models.set_character_frame(model.id, model.frame())?;

@@ -1,5 +1,5 @@
 //! PC movement inputs, authored locomotion actions and ground contact.
-use super::{Playback, Pose, Travel, supervisor::Body, swimming::WaterState};
+use super::{CharacterEffect, Playback, Pose, Travel, supervisor::Body, swimming::WaterState};
 use crate::{character_animation::Action, controls::Controls, location::walk};
 use glam::Vec3;
 use std::{
@@ -84,12 +84,17 @@ impl Gait {
     ];
 }
 
-#[derive(Clone, Copy)]
 struct Profile {
     action: Action,
+    cues: Vec<(f32, MovementCue)>,
     speed: f32,
     blend: f32,
     turn: f32,
+}
+
+enum MovementCue {
+    Step,
+    Swim,
 }
 
 pub(super) enum Guidance {
@@ -131,7 +136,7 @@ pub(super) struct Motor {
 impl Default for Motor {
     fn default() -> Self {
         Self {
-            profiles: [None; Gait::ACTIONS.len()],
+            profiles: [const { None }; Gait::ACTIONS.len()],
             gait: Gait::Idle,
             patch: Weak::new(),
             node: None,
@@ -169,8 +174,24 @@ impl Motor {
                         ["Walk speed", "Blend time", "Turn speed"],
                         [0.0, 0.2, self.default_turn],
                     );
+                    let cues = model
+                        .source
+                        .action_events(name, action)
+                        .filter_map(|(event, frame)| {
+                            if event.eq_ignore_ascii_case("LStep")
+                                || event.eq_ignore_ascii_case("RStep")
+                            {
+                                Some((frame, MovementCue::Step))
+                            } else if event.eq_ignore_ascii_case("swim") {
+                                Some((frame, MovementCue::Swim))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
                     Profile {
                         action,
+                        cues,
                         speed,
                         blend: blend.max(0.0),
                         turn: turn.max(0.0),
@@ -191,6 +212,80 @@ impl Motor {
     pub fn render_pose(&self, mut pose: Pose) -> Pose {
         pose.angle += self.strafe_angle * (PI * 0.25 * 0.8);
         pose
+    }
+
+    pub fn queue_movement_sounds(
+        &self,
+        model: &Playback,
+        elapsed: f32,
+        effects: &mut Vec<CharacterEffect>,
+    ) -> bool {
+        let Some(profile) = self
+            .profiles
+            .get(self.gait as usize)
+            .and_then(Option::as_ref)
+        else {
+            return false;
+        };
+        let action = profile.action;
+        if model.selected.is_some() || elapsed == 0.0 {
+            return false;
+        }
+        let span = action.span();
+        let fps = model.source.skeleton.fps;
+        let previous = model.seconds * fps * action.speed;
+        let next = (model.seconds + elapsed) * fps * action.speed;
+        let starting = model.seconds == 0.0;
+        let (after, through) = if action.repeat && span > 0.0 {
+            // The native player clears the event mask on wrap and checks the new cycle.
+            let after = if starting || previous.div_euclid(span) != next.div_euclid(span) {
+                -1.0
+            } else {
+                previous.rem_euclid(span)
+            };
+            (after, next.rem_euclid(span))
+        } else if next < span {
+            (if starting { -1.0 } else { previous }, next)
+        } else {
+            return false;
+        };
+        let mut step = false;
+        for (frame, cue) in &profile.cues {
+            if after < *frame && *frame <= through {
+                match cue {
+                    MovementCue::Step => step = true,
+                    MovementCue::Swim => effects.push(CharacterEffect::Sound("swiming")),
+                }
+            }
+        }
+        step
+    }
+
+    pub fn ground_step_sound(&self, patch: Option<&LocationPatch>) -> &'static str {
+        let material = patch
+            .zip(self.node)
+            .and_then(|(patch, node)| {
+                let index = usize::from(patch.triangles.get(node)?.material);
+                patch.materials.get(index).filter(|_| index < 15)
+            })
+            .map(|name| name.split(|&byte| byte == 0).next().unwrap_or_default());
+        let running = matches!(self.gait, Gait::Run | Gait::FightRun);
+        let aliases = [
+            (b"snd_wood".as_slice(), ["step_wood", "run_wood"]),
+            (b"snd_ground", ["step_ground", "run_ground"]),
+            (b"snd_sand", ["step_sand", "run_sand"]),
+            (b"snd_stone", ["step_stone", "run_stone"]),
+            (b"snd_stairway", ["step_stairway", "run_stairway"]),
+            (b"snd_carpet", ["step_carpet", "run_carpet"]),
+            (b"snd_church", ["step_church", "run_church"]),
+            (b"snd_echo", ["step_echo", "run_echo"]),
+            (b"snd_iron", ["step_iron", "run_grass"]),
+        ];
+        let sounds = aliases
+            .iter()
+            .find_map(|(name, sounds)| material?.eq_ignore_ascii_case(name).then_some(*sounds))
+            .unwrap_or(["step_grass", "run_grass"]);
+        sounds[usize::from(running)]
     }
 
     pub fn stop(&mut self, model: &mut Playback) {
@@ -365,7 +460,7 @@ impl Motor {
             return;
         }
         self.gait = gait;
-        let profile = self.profiles.get(gait as usize).copied().flatten();
+        let profile = self.profiles.get(gait as usize).and_then(Option::as_ref);
         let blend = if self.no_blend > 0.0 {
             0.0
         } else {

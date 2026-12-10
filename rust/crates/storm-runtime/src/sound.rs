@@ -33,18 +33,22 @@ pub(crate) fn play_character_sound(context: &mut EntityMessage<'_>, name: &str) 
     let Some(sound) = context.manager.first_id("Sound") else {
         return Ok(false);
     };
-    let mut message = Message::new(
+    let mut message = character_sound_message(name)?;
+    Ok(context
+        .manager
+        .send_message_with_attributes(sound, &mut message, context.store)?
+        != 0)
+}
+
+pub(crate) fn character_sound_message(name: &str) -> Result<Message> {
+    Message::new(
         "lsl",
         vec![
             Value::Long(PLAY),
             Value::String(name.into()),
             Value::Long(PCM_3D),
         ],
-    )?;
-    Ok(context
-        .manager
-        .send_message_with_attributes(sound, &mut message, context.store)?
-        != 0)
+    )
 }
 
 #[derive(Clone)]
