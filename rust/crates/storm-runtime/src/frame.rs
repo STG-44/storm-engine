@@ -450,7 +450,7 @@ impl Engine {
                         };
                         (
                             sound,
-                            crate::sound::character_sound_message(name, position)?,
+                            crate::sound::character_sound_message(&name, position)?,
                         )
                     }
                     CharacterEffect::Ring(ring) => (ring.owner, ring.message()?),

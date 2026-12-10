@@ -9,7 +9,7 @@ mod swimming;
 
 use crate::{
     GameDirectory, NativeHost,
-    character_animation::{Action, CharacterAnimation, CharacterAnimations},
+    character_animation::{ActionSound, CharacterAction, CharacterAnimation, CharacterAnimations},
     controls::Controls,
     location::{LocationCollisions, LocationNavigation},
     model::{IDENTITY, Models},
@@ -23,6 +23,7 @@ use glam::Vec3;
 use jump::Jump;
 use movement::{Guidance, Input, Motion, Motor};
 use std::{
+    borrow::Cow,
     cell::{Cell, Ref, RefCell},
     collections::{BTreeMap, VecDeque},
     f32::consts::TAU,
@@ -483,9 +484,9 @@ impl Characters {
 struct Playback {
     id: EntityId,
     source: Rc<CharacterAnimation>,
-    idle: Option<Action>,
-    travel: Option<Action>,
-    selected: Option<Action>,
+    idle: Option<CharacterAction>,
+    travel: Option<CharacterAction>,
+    selected: Option<CharacterAction>,
     stance: Option<StanceTransition>,
     jump: Option<JumpPlayback>,
     sockets: [[Option<Socket>; 2]; 3],
@@ -494,23 +495,28 @@ struct Playback {
 }
 
 impl Playback {
-    fn frame(&self) -> f32 {
-        if let Some(stance) = self.stance {
-            return stance.action.frame_at(stance.advance, false);
-        }
-        if let Some(jump) = self.jump {
-            return jump.action.frame_at(jump.advance, false);
-        }
+    fn regular_action(&self) -> Option<(&CharacterAction, bool)> {
         self.selected
-            .or(self.travel)
-            .or(self.idle)
-            .map_or(0.0, |action| {
-                action.frame(
-                    self.seconds,
-                    self.source.skeleton.fps,
-                    self.selected.is_none() && self.travel.is_none(),
-                )
-            })
+            .as_ref()
+            .or(self.travel.as_ref())
+            .map(|clip| (clip, clip.animation.repeat))
+            .or_else(|| self.idle.as_ref().map(|clip| (clip, true)))
+    }
+
+    fn frame(&self) -> f32 {
+        if let Some(stance) = &self.stance {
+            return stance.playback.frame();
+        }
+        if let Some(jump) = &self.jump {
+            return jump.playback.frame();
+        }
+        self.regular_action().map_or(0.0, |(clip, looped)| {
+            let animation = clip.animation;
+            animation.frame_at(
+                self.seconds * self.source.skeleton.fps * animation.speed,
+                looped,
+            )
+        })
     }
 
     fn advance_jump(
@@ -519,26 +525,30 @@ impl Playback {
         airborne: bool,
         position: [f32; 3],
         sea: Option<&Surface>,
+        sounds: &mut AnimationSounds<'_>,
     ) -> Result<()> {
         let Some(jump) = &mut self.jump else {
             return Ok(());
         };
-        let span = jump.action.span();
+        let animation = jump.playback.clip.animation;
+        let span = animation.span();
         let limit = match jump.phase {
             JumpPhase::Flight { pause } if airborne => pause,
             _ => span,
         };
-        jump.advance =
-            (jump.advance + seconds * self.source.skeleton.fps * jump.action.speed).min(limit);
+        let next = (jump.playback.advance + seconds * self.source.skeleton.fps * animation.speed)
+            .min(limit);
+        jump.playback.advance(next, seconds, sounds);
         if seconds > 0.0
             && !airborne
             && matches!(jump.phase, JumpPhase::Flight { .. })
-            && jump.advance >= span
-            && let Some(action) = self.source.action(jump::landing_action(position, sea)?)
+            && next >= span
+            && let Some(clip) = self
+                .source
+                .character_action(jump::landing_action(position, sea)?, false)
         {
             self.jump = Some(JumpPlayback {
-                action,
-                advance: 0.0,
+                playback: PriorityPlayback::new(clip),
                 phase: JumpPhase::Landing,
             });
         }
@@ -546,10 +556,45 @@ impl Playback {
     }
 }
 
-#[derive(Clone, Copy)]
-struct JumpPlayback {
-    action: Action,
+struct PriorityPlayback {
+    clip: CharacterAction,
     advance: f32,
+    checked_sounds: bool,
+}
+
+impl PriorityPlayback {
+    fn new(clip: CharacterAction) -> Self {
+        Self {
+            clip,
+            advance: 0.0,
+            checked_sounds: false,
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.advance >= self.clip.animation.span()
+    }
+
+    fn frame(&self) -> f32 {
+        self.clip.animation.frame_at(self.advance, false)
+    }
+
+    fn advance(&mut self, next: f32, elapsed: f32, sounds: &mut AnimationSounds<'_>) {
+        if elapsed > 0.0 {
+            sounds.check(
+                &self.clip,
+                self.checked_sounds.then_some(self.advance),
+                next,
+                false,
+            );
+            self.checked_sounds = true;
+        }
+        self.advance = next;
+    }
+}
+
+struct JumpPlayback {
+    playback: PriorityPlayback,
     phase: JumpPhase,
 }
 
@@ -559,10 +604,8 @@ enum JumpPhase {
     Landing,
 }
 
-#[derive(Clone, Copy)]
 struct StanceTransition {
-    action: Action,
-    advance: f32,
+    playback: PriorityPlayback,
     transfer: f32,
     transferred: bool,
 }
@@ -668,9 +711,34 @@ pub(crate) struct CharacterStep {
 }
 
 pub(crate) enum CharacterEffect {
-    Sound(&'static str, [f32; 3]),
+    Sound(Cow<'static, str>, [f32; 3]),
     Splash([f32; 3]),
     Ring(RingRequest),
+}
+
+struct AnimationSounds<'a> {
+    position: Option<[f32; 3]>,
+    step: bool,
+    effects: &'a mut Vec<CharacterEffect>,
+}
+
+impl AnimationSounds<'_> {
+    fn check(&mut self, clip: &CharacterAction, previous: Option<f32>, next: f32, looped: bool) {
+        let Some(position) = self.position else {
+            return;
+        };
+        for cue in clip.sound_cues(previous, next, looped) {
+            let name = match cue {
+                ActionSound::Step => {
+                    self.step = true;
+                    continue;
+                }
+                ActionSound::Swim => Cow::Borrowed("swiming"),
+                ActionSound::Alias(alias) => Cow::Owned(alias.clone()),
+            };
+            self.effects.push(CharacterEffect::Sound(name, position));
+        }
+    }
 }
 
 impl CharacterNotice {
@@ -696,7 +764,8 @@ impl Actor {
                 model.jump.is_none()
                     && model
                         .stance
-                        .is_none_or(|stance| stance.advance >= stance.action.span())
+                        .as_ref()
+                        .is_none_or(|stance| stance.playback.finished())
             })
     }
 
@@ -719,30 +788,29 @@ impl Actor {
 
     fn apply_fight_mode(&mut self, fighting: bool, animated: bool) {
         self.fighting = fighting;
-        let stance = if let Some(model) = &mut self.model {
+        let transitioning = if let Some(model) = &mut self.model {
             let name = if fighting {
                 "Normal to fight"
             } else {
                 "Fight to normal"
             };
             model.stance = animated
-                .then(|| model.source.action(name))
+                .then(|| model.source.character_action(name, false))
                 .flatten()
-                .filter(|action| action.span() > 0.0)
-                .map(|action| {
+                .filter(|clip| clip.animation.span() > 0.0)
+                .map(|clip| {
                     self.motor.stop(model);
                     StanceTransition {
-                        action,
-                        advance: 0.0,
-                        transfer: model.source.blade_transfer_frame(name, action),
+                        transfer: model.source.blade_transfer_frame(name, clip.animation),
+                        playback: PriorityPlayback::new(clip),
                         transferred: false,
                     }
                 });
-            model.stance
+            model.stance.is_some()
         } else {
-            None
+            false
         };
-        if stance.is_none() {
+        if !transitioning {
             self.equipment.draw_sabers(fighting);
         }
         self.publish_view();
@@ -873,7 +941,9 @@ impl Actor {
         )?;
         let geometry = Geometry::read(&bytes)?;
         let id = context.manager.create("MODELR", context.store, None)?;
-        let idle = source.action("idle_1").or_else(|| source.action("idle"));
+        let idle = source
+            .character_action("idle_1", true)
+            .or_else(|| source.character_action("idle", true));
         let mut model = Playback {
             id,
             source,
@@ -1124,8 +1194,8 @@ impl Actor {
                 .lookup_path(changed, "idle.i1")?
                 .and_then(|id| store.value(id, None));
             model.idle = idle
-                .and_then(|name| model.source.action(name))
-                .or_else(|| model.source.action("idle_1"));
+                .and_then(|name| model.source.character_action(name, true))
+                .or_else(|| model.source.character_action("idle_1", true));
             self.motor.configure(model, store, Some(changed));
             if model.selected.is_none() {
                 model.seconds = 0.0;
@@ -1175,13 +1245,15 @@ impl Actor {
         self.motor.teleport();
         model.selected = None;
         model.stance = None;
-        model.jump = model.source.action("jump").map(|action| JumpPlayback {
-            action,
-            advance: 0.0,
-            phase: JumpPhase::Flight {
-                pause: model.source.jump_pause_frame(action),
-            },
-        });
+        model.jump = model
+            .source
+            .character_action("jump", false)
+            .map(|clip| JumpPlayback {
+                phase: JumpPhase::Flight {
+                    pause: model.source.jump_pause_frame(clip.animation),
+                },
+                playback: PriorityPlayback::new(clip),
+            });
         self.jump = Some(jump);
     }
 
@@ -1210,7 +1282,7 @@ impl Actor {
                 jump.entered_water = true;
                 self.water.enter_from_jump(surface);
                 effects.push(CharacterEffect::Sound(
-                    "jump_water",
+                    "jump_water".into(),
                     self.pose.sound_position(),
                 ));
                 effects.push(CharacterEffect::Splash([x, surface - 0.01, z]));
@@ -1219,7 +1291,10 @@ impl Actor {
         let (position, landed) = jump.advance(seconds);
         if landed {
             if !jump.entered_water {
-                effects.push(CharacterEffect::Sound("jump", self.pose.sound_position()));
+                effects.push(CharacterEffect::Sound(
+                    "jump".into(),
+                    self.pose.sound_position(),
+                ));
             }
             self.jump = None;
             self.motor.teleport();
@@ -1278,14 +1353,16 @@ impl Actor {
         if elapsed > 0.0
             && model
                 .jump
-                .is_some_and(|jump| jump.advance >= jump.action.span())
+                .as_ref()
+                .is_some_and(|jump| jump.playback.finished())
         {
             model.jump = None;
         }
         if elapsed > 0.0
             && model
                 .stance
-                .is_some_and(|stance| stance.advance >= stance.action.span())
+                .as_ref()
+                .is_some_and(|stance| stance.playback.finished())
         {
             model.stance = None;
         }
@@ -1438,32 +1515,53 @@ impl Actor {
             models.set_matrix(model.id, pose_matrix(pose))?;
             self.active_seconds += f64::from(delta) * 0.001;
         }
+        let sound_position = self.pose.sound_position();
+        let mut sounds = AnimationSounds {
+            position: self.published.then_some(sound_position),
+            step: false,
+            effects,
+        };
         if model.jump.is_some() {
-            model.advance_jump(elapsed, self.jump.is_some(), self.pose.position, sea)?;
+            model.advance_jump(
+                elapsed,
+                self.jump.is_some(),
+                self.pose.position,
+                sea,
+                &mut sounds,
+            )?;
         } else if let Some(stance) = &mut model.stance {
-            let before_end = stance.advance < stance.action.span();
-            stance.advance += elapsed * model.source.skeleton.fps * stance.action.speed;
-            if (!stance.transferred && stance.advance >= stance.transfer)
-                || (before_end && stance.advance >= stance.action.span())
+            let before_end = !stance.playback.finished();
+            let speed = stance.playback.clip.animation.speed;
+            let next = stance.playback.advance + elapsed * model.source.skeleton.fps * speed;
+            stance.playback.advance(next, elapsed, &mut sounds);
+            if (!stance.transferred && next >= stance.transfer)
+                || (before_end && stance.playback.finished())
             {
                 self.equipment.draw_sabers(self.fighting);
                 stance.transferred = true;
             }
         } else {
-            let sound_position = self.pose.sound_position();
-            if self
-                .motor
-                .queue_movement_sounds(model, elapsed, sound_position, effects)
-                && !self.water.is_swimming()
+            if elapsed > 0.0
+                && let Some((clip, looped)) = model.regular_action()
             {
-                let [x, y, z] = self.pose.position;
-                let name = match swimming_sea {
-                    Some(sea) if sea.sample(x, z)?.height > y => "step_water",
-                    _ => self.motor.ground_step_sound(patch),
-                };
-                effects.push(CharacterEffect::Sound(name, sound_position));
+                let fps = model.source.skeleton.fps;
+                let speed = clip.animation.speed;
+                sounds.check(
+                    clip,
+                    (model.seconds != 0.0).then_some(model.seconds * fps * speed),
+                    (model.seconds + elapsed) * fps * speed,
+                    looped,
+                );
             }
             model.seconds += elapsed;
+        }
+        if sounds.step && !self.water.is_swimming() {
+            let [x, y, z] = self.pose.position;
+            let name = match swimming_sea {
+                Some(sea) if sea.sample(x, z)?.height > y => "step_water",
+                _ => self.motor.ground_step_sound(patch),
+            };
+            effects.push(CharacterEffect::Sound(name.into(), sound_position));
         }
         models.set_character_frame(model.id, model.frame())?;
         self.publish_view();
@@ -1652,7 +1750,7 @@ impl Actor {
                 let Some(model) = &mut self.model else {
                     return Ok(0);
                 };
-                let next = model.source.action(name);
+                let next = model.source.character_action(name, false);
                 if !name.is_empty() && next.is_none() {
                     return Ok(0);
                 }

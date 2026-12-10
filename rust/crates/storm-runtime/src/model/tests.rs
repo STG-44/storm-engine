@@ -2363,6 +2363,7 @@ fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Res
         speed=2
         event="Blade to hand", 2, normal
         event="LStep", 0, normal
+        event="SndAlliace_sword_out", 1, normal
         event="Ignored in forward playback", 0, reverse
         event="Move blade", 1, normal
         [Fight to normal]
@@ -2370,20 +2371,32 @@ fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Res
         end_time=3
         type=reverse
         event="Ignored in reverse playback", 3, normal
+        event="SndAlliace_sword_sh", 75%, reverse
         event="RStep", 50%, always
+        [scripted thrust]
+        start_time=0
+        end_time=3
+        loop=true
+        event="SndAlliace_attack_thrust1", 2, normal
+        event="SndAlliace_wrong_direction", 2, reverse
+        event="sndalliace_wrong_prefix", 2, normal
+        event="SndAlliace_", 2, normal
         "#,
     )?;
     std::fs::write(
         files.0.join("main.c"),
         r#"
-        object loc, player;
+        object loc, player, sound;
         bool allowFight;
         #event_handler("tryDraw", "TryDraw");
         #event_handler("draw", "Draw");
         #event_handler("putAway", "PutAway");
+        #event_handler("thrust", "Thrust");
+        #event_handler("stop_action", "StopAction");
         #event_handler("Location_CharacterIsFight", "CanFight");
         #event_handler("Character_ChangeFightMode", "StanceChanged");
         void Main() {
+            CreateEntity(&sound, "Sound");
             CreateEntity(&loc,"location");
             SendMessage(loc,"lssll",30100,"locators","",10,0);
             SendMessage(loc,"l",30130);
@@ -2418,11 +2431,14 @@ fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Res
             allowFight = false;
             if (SendMessage(player,"lsl",30373,"ChangeFightMode",false)) Trace("old stance");
         }
+        void Thrust() { SendMessage(player,"ls",30350,"scripted thrust"); }
+        void StopAction() { SendMessage(player,"ls",30350,""); }
     "#,
     )?;
     let game = GameDirectory::open(&files.0)?;
     let mut host = NativeHost::new()?;
     let models = Models::register(&mut host, game.clone())?;
+    let sounds = record_character_sounds(&mut host)?;
     let trace = Rc::new(RefCell::new(Vec::<String>::new()));
     let log = trace.clone();
     host.set_trace_sink(move |message| {
@@ -2447,9 +2463,11 @@ fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Res
     engine.emit_event("draw", &mut Message::new("", vec![])?)?;
     engine.frame(25)?;
     assert_pose(false, 0.5)?;
+    assert_eq!(sounds.borrow().as_slice(), ["step_grass"]);
     engine.emit_event("putAway", &mut Message::new("", vec![])?)?;
     engine.frame(30)?;
     assert_pose(true, 1.1)?;
+    assert_eq!(sounds.borrow().as_slice(), ["step_grass", "sword_out"]);
     for _ in 0..4 {
         engine.frame(25)?;
     }
@@ -2459,10 +2477,18 @@ fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Res
         engine.frame(25)?;
     }
     assert_pose(true, 2.0)?;
+    assert_eq!(
+        sounds.borrow().as_slice(),
+        ["step_grass", "sword_out", "sword_sh"]
+    );
     for _ in 0..8 {
         engine.frame(25)?;
     }
     assert_pose(false, 0.0)?;
+    assert_eq!(
+        sounds.borrow().as_slice(),
+        ["step_grass", "sword_out", "sword_sh", "step_grass"]
+    );
     assert_eq!(
         *trace.borrow(),
         [
@@ -2478,6 +2504,22 @@ fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Res
             "old stance",
         ]
     );
+    sounds.borrow_mut().clear();
+    let mut event = Message::new("", vec![])?;
+    engine.emit_event("thrust", &mut event)?;
+    engine.frame(150)?;
+    assert!(sounds.borrow().is_empty());
+    engine.frame(50)?;
+    engine.frame(0)?;
+    assert_eq!(sounds.borrow().as_slice(), ["attack_thrust1"]);
+    engine.frame(310)?;
+    assert_eq!(
+        sounds.borrow().as_slice(),
+        ["attack_thrust1", "attack_thrust1"]
+    );
+    engine.emit_event("stop_action", &mut event)?;
+    engine.frame(500)?;
+    assert_eq!(sounds.borrow().len(), 2);
     Ok(())
 }
 

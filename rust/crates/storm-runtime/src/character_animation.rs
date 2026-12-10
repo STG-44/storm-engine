@@ -57,13 +57,69 @@ impl Action {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct CharacterAction {
+    pub(crate) animation: Action,
+    sounds: Rc<[(f32, ActionSound)]>,
+}
+
+pub(crate) enum ActionSound {
+    Step,
+    Swim,
+    Alias(String),
+}
+
+impl CharacterAction {
+    pub(crate) fn sound_cues(
+        &self,
+        previous: Option<f32>,
+        next: f32,
+        looped: bool,
+    ) -> impl Iterator<Item = &ActionSound> {
+        let span = self.animation.span();
+        let (after, through) = if looped && span > 0.0 {
+            // A native loop resets the event mask and checks the new cycle.
+            let after = previous
+                .filter(|previous| previous.div_euclid(span) == next.div_euclid(span))
+                .map_or(-1.0, |previous| previous.rem_euclid(span));
+            (after, next.rem_euclid(span))
+        } else if next < span {
+            (previous.unwrap_or(-1.0), next)
+        } else {
+            // The native player stops before checking events at the end.
+            (0.0, -1.0)
+        };
+        self.sounds.iter().filter_map(move |(frame, sound)| {
+            (after < *frame && *frame <= through).then_some(sound)
+        })
+    }
+}
+
 impl CharacterAnimation {
     pub fn clip(&self, name: &str) -> Result<Clip, FormatError> {
         Clip::from_ini(&self.descriptor, name, self.skeleton.frames)
     }
 
-    pub(crate) fn action(&self, name: &str) -> Option<Action> {
-        self.action_with_loop_default(name, false)
+    pub(crate) fn character_action(&self, name: &str, repeat: bool) -> Option<CharacterAction> {
+        let animation = self.action_with_loop_default(name, repeat)?;
+        let sounds = self
+            .action_events(name, animation)
+            .filter_map(|(name, frame)| {
+                let sound =
+                    if name.eq_ignore_ascii_case("LStep") || name.eq_ignore_ascii_case("RStep") {
+                        ActionSound::Step
+                    } else if name.eq_ignore_ascii_case("swim") {
+                        ActionSound::Swim
+                    } else {
+                        let alias = name
+                            .strip_prefix("SndAlliace_")
+                            .filter(|alias| !alias.is_empty())?;
+                        ActionSound::Alias(alias.to_owned())
+                    };
+                Some((frame, sound))
+            })
+            .collect();
+        Some(CharacterAction { animation, sounds })
     }
 
     pub(crate) fn action_with_loop_default(&self, name: &str, repeat: bool) -> Option<Action> {
@@ -98,7 +154,7 @@ impl CharacterAnimation {
             .fold(action.span(), f32::min)
     }
 
-    pub(crate) fn action_events<'a>(
+    fn action_events<'a>(
         &'a self,
         name: &'a str,
         action: Action,
