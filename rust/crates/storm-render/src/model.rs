@@ -62,6 +62,7 @@ pub use assets::{
 };
 use glam::{Mat4, Vec3};
 pub use sails::{SailOrigin, SailPatch, SailShape, SailWind};
+use storm_formats::texture::{CubeTexture, Mip};
 use wgpu::util::DeviceExt;
 
 pub const MODEL_SHADER: &str = include_str!("model.wgsl");
@@ -574,6 +575,10 @@ impl ObjectUniform {
         }
         self
     }
+    fn environment_reflection(mut self, enabled: bool) -> Self {
+        self.damage[2] |= u32::from(enabled) << 3;
+        self
+    }
 }
 const OBJECT_BYTES: usize = std::mem::size_of::<ObjectUniform>();
 
@@ -616,6 +621,7 @@ struct DrawMesh {
     count: u32,
     texture: usize,
     lighting: Option<LayeredLighting>,
+    environment_reflection: bool,
     sail: Option<(SailPatch, Vec<ModelVertex>)>,
     rigging: Option<(RigMesh, Vec<ModelVertex>)>,
     rigging_culled: bool,
@@ -769,12 +775,52 @@ fn upload_texture_storage(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats,
     });
-    for (level, mip) in source.mips.iter().enumerate() {
+    upload_mips(gpu, &texture, 0, &source.mips);
+    Ok(texture)
+}
+
+fn upload_environment_map(gpu: &Gpu, cube: Option<&CubeTexture>) -> Result<wgpu::TextureView> {
+    let (size, levels) = cube.map_or((1, 1), |cube| (cube.header.width, cube.header.mips));
+    ensure!(
+        size <= gpu.device.limits().max_texture_dimension_2d,
+        "decoded cube map exceeds GPU dimensions"
+    );
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Character equipment environment map"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    if let Some(cube) = cube {
+        for (layer, mips) in cube.faces.iter().enumerate() {
+            upload_mips(gpu, &texture, layer as u32, mips);
+        }
+    }
+    Ok(texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::Cube),
+        ..Default::default()
+    }))
+}
+
+fn upload_mips(gpu: &Gpu, texture: &wgpu::Texture, layer: u32, mips: &[Mip]) {
+    for (level, mip) in mips.iter().enumerate() {
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture,
+                texture,
                 mip_level: level as u32,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             &mip.rgba,
@@ -790,7 +836,6 @@ fn upload_texture_storage(
             },
         );
     }
-    Ok(texture)
 }
 
 fn model_camera_group(
@@ -967,48 +1012,62 @@ impl ModelScene {
                 },
             ],
         });
+        let character_item = material == Material::CharacterItem;
+        let mut texture_entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
+        if character_item {
+            texture_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Model texture layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &texture_entries,
         });
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Orbit camera"),
@@ -1080,108 +1139,147 @@ impl ModelScene {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let baked_format = wgpu::TextureFormat::Rgba8Unorm;
-        let baked_ids = asset
-            .meshes
+        let fallback_cube = character_item
+            .then(|| upload_environment_map(gpu, None))
+            .transpose()?;
+        let cube_views = asset
+            .environment_maps
             .iter()
-            .filter_map(|mesh| {
+            .filter(|_| character_item)
+            .map(|cube| upload_environment_map(gpu, Some(cube)))
+            .collect::<Result<Vec<_>>>()?;
+        let encoded_layers = |mesh: &Mesh| {
+            if character_item {
+                Some((mesh.texture, mesh.environment_map))
+            } else {
                 mesh.lighting
                     .map(|lighting| (mesh.texture, lighting.detail))
+            }
+        };
+        let encoded_format = wgpu::TextureFormat::Rgba8Unorm;
+        let encoded_ids = asset
+            .meshes
+            .iter()
+            .filter_map(encoded_layers)
+            .flat_map(|(base, auxiliary)| {
+                std::iter::once(base).chain(auxiliary.filter(|_| !character_item))
             })
-            .flat_map(|(base, detail)| std::iter::once(base).chain(detail))
             .collect::<std::collections::BTreeSet<_>>();
         let mut views = Vec::new();
-        let mut baked_views = std::collections::BTreeMap::new();
+        let mut encoded_views = std::collections::BTreeMap::new();
         for (index, source) in asset.textures.iter().enumerate() {
-            let baked = baked_ids.contains(&index);
-            let allowed = [baked_format];
-            let texture = upload_texture_storage(gpu, source, if baked { &allowed } else { &[] })?;
+            let encoded = encoded_ids.contains(&index);
+            let allowed = [encoded_format];
+            let texture =
+                upload_texture_storage(gpu, source, if encoded { &allowed } else { &[] })?;
             views.push(texture.create_view(&Default::default()));
-            if baked {
-                baked_views.insert(
+            if encoded {
+                encoded_views.insert(
                     index,
                     texture.create_view(&wgpu::TextureViewDescriptor {
-                        format: Some(baked_format),
+                        format: Some(encoded_format),
                         ..Default::default()
                     }),
                 );
             }
         }
-        let make_material =
-            |texture_id: usize, base: &wgpu::TextureView, auxiliary: &wgpu::TextureView| {
-                let is_flag = asset.meshes.iter().any(|mesh| {
-                    mesh.texture == texture_id && matches!(mesh.rigging, Some(RigMesh::Flag(_)))
+        let make_material = |texture_id: usize,
+                             base: &wgpu::TextureView,
+                             auxiliary: &wgpu::TextureView,
+                             cube: Option<&wgpu::TextureView>| {
+            let is_flag = asset.meshes.iter().any(|mesh| {
+                mesh.texture == texture_id && matches!(mesh.rigging, Some(RigMesh::Flag(_)))
+            });
+            let mut entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(base),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(if is_flag {
+                        &flag_sampler
+                    } else {
+                        &sampler
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(auxiliary),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&hole_sampler),
+                },
+            ];
+            if let Some(cube) = cube {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(cube),
                 });
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Model material"),
-                    layout: &texture_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(base),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(if is_flag {
-                                &flag_sampler
-                            } else {
-                                &sampler
-                            }),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(auxiliary),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::Sampler(&sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::Sampler(&hole_sampler),
-                        },
-                    ],
-                })
-            };
+            }
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Model material"),
+                layout: &texture_layout,
+                entries: &entries,
+            })
+        };
         let mut textures = views
             .iter()
             .enumerate()
             .map(|(index, view)| {
                 let base = if material == Material::Grass {
-                    baked_views.get(&index).unwrap_or(view)
+                    encoded_views.get(&index).unwrap_or(view)
                 } else {
                     view
                 };
-                make_material(index, base, &mask_view)
+                make_material(index, base, &mask_view, fallback_cube.as_ref())
             })
             .collect::<Vec<_>>();
         let mut layered_textures = std::collections::BTreeMap::new();
         for mesh in &asset.meshes {
-            if let Some(lighting) = mesh.lighting {
-                ensure!(
-                    mesh.sail.is_none(),
-                    "location lighting cannot share a sail material"
-                );
-                let base = baked_views
-                    .get(&mesh.texture)
-                    .context("invalid location base texture")?;
-                let detail = lighting
-                    .detail
+            let Some((base, auxiliary)) = encoded_layers(mesh) else {
+                continue;
+            };
+            ensure!(
+                mesh.sail.is_none(),
+                "layered textures cannot share a sail material"
+            );
+            let base_view = encoded_views
+                .get(&base)
+                .context("invalid layered model base texture")?;
+            let (auxiliary_view, cube) = if character_item {
+                let cube = auxiliary
                     .map(|index| {
-                        baked_views
+                        cube_views
+                            .get(index)
+                            .context("invalid character equipment cube map")
+                    })
+                    .transpose()?
+                    .or(fallback_cube.as_ref());
+                (&mask_view, cube)
+            } else {
+                let detail = auxiliary
+                    .map(|index| {
+                        encoded_views
                             .get(&index)
                             .context("invalid location detail texture")
                     })
                     .transpose()?
                     .unwrap_or(&mask_view);
-                layered_textures
-                    .entry((mesh.texture, lighting.detail))
-                    .or_insert_with(|| {
-                        let index = textures.len();
-                        textures.push(make_material(mesh.texture, base, detail));
-                        index
-                    });
-            }
+                (detail, None)
+            };
+            layered_textures
+                .entry((base, auxiliary))
+                .or_insert_with(|| {
+                    let index = textures.len();
+                    textures.push(make_material(base, base_view, auxiliary_view, cube));
+                    index
+                });
         }
         let depth = Some(opaque_depth());
         let target = Some(wgpu::ColorTargetState {
@@ -1378,10 +1476,10 @@ impl ModelScene {
                         },
                 }),
                 count: source.indices.len() as u32,
-                texture: source.lighting.map_or(source.texture, |lighting| {
-                    layered_textures[&(source.texture, lighting.detail)]
-                }),
+                texture: encoded_layers(source)
+                    .map_or(source.texture, |layers| layered_textures[&layers]),
                 lighting: source.lighting,
+                environment_reflection: character_item && source.environment_map.is_some(),
                 sail: source.sail.clone().map(|s| (s, source.vertices.clone())),
                 rigging: source.rigging.clone().map(|r| (r, source.vertices.clone())),
                 rigging_culled: false,
@@ -2353,7 +2451,9 @@ impl ModelScene {
                     mesh.sail.as_ref().is_some_and(|(p, _)| p.is_triangle()),
                     self.ambient,
                     self.uv_offset,
-                ).native_normals(self.model_root.is_some()).baked_lighting(mesh.lighting),
+                ).native_normals(self.model_root.is_some())
+                    .baked_lighting(mesh.lighting)
+                    .environment_reflection(mesh.environment_reflection),
             ));
         }
         gpu.queue

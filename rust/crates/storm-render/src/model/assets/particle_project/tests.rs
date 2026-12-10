@@ -73,6 +73,7 @@ impl Fixture {
                 prefixes: vec!["ships/override".into(), String::new()],
             }),
             cache: BTreeMap::new(),
+            environment_cache: BTreeMap::new(),
             active: BTreeSet::new(),
             single: false,
             rigging: rigging::Collector::default(),

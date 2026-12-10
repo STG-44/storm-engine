@@ -87,6 +87,7 @@ impl ModelAsset {
         let rig = RigMesh::Ropes(lines);
         self.meshes.push(Mesh {
             lighting: None,
+            environment_map: None,
             vertices: rig.vertices(SailWind::default(), 0.0, RigState::default())?,
             indices: rig.indices(),
             rigging: Some(rig),
@@ -197,6 +198,7 @@ impl ModelAsset {
             asset,
             files: None,
             cache: BTreeMap::new(),
+            environment_cache: BTreeMap::new(),
             active: BTreeSet::new(),
             single: false,
             rigging: collector,
@@ -243,6 +245,7 @@ impl ModelAsset {
             let (vertices, indices) = box_data(center, size);
             builder.asset.meshes.push(Mesh {
                 lighting: None,
+                environment_map: None,
                 vertices,
                 indices,
                 texture: 1,
@@ -256,6 +259,7 @@ impl ModelAsset {
         for face in 0..6 {
             builder.asset.meshes.push(Mesh {
                 lighting: None,
+                environment_map: None,
                 vertices: vertices[face * 4..face * 4 + 4].to_vec(),
                 indices: vec![0, 1, 2, 0, 2, 3],
                 texture: 1,
@@ -494,6 +498,7 @@ impl Builder {
         )?;
         self.asset.meshes.push(Mesh {
             lighting: None,
+            environment_map: None,
             vertices,
             indices,
             texture,

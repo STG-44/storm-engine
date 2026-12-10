@@ -259,6 +259,7 @@ fn normalized([x, z]: [f32; 2]) -> Option<[f32; 2]> {
 pub(super) fn wing_asset(texture: Texture) -> ModelAsset {
     let mesh = Mesh {
         lighting: None,
+        environment_map: None,
         ship_node: None,
         dynamic: None,
         vertices: [
@@ -288,6 +289,7 @@ pub(super) fn wing_asset(texture: Texture) -> ModelAsset {
         ship_state: Default::default(),
         meshes: vec![mesh],
         textures: vec![texture],
+        environment_maps: Vec::new(),
         center: [0.0; 3].into(),
         radius: SIDE * 2.0,
         geometry_files: 0,

@@ -504,6 +504,7 @@ mod tests {
             ship_state: Default::default(),
             meshes: vec![],
             textures: vec![],
+            environment_maps: Vec::new(),
             center: asset.center,
             radius: asset.radius,
             geometry_files: 0,

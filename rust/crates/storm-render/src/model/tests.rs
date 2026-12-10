@@ -2,13 +2,24 @@ use super::*;
 
 #[test]
 #[ignore = "requires a native GPU or software Vulkan"]
-fn character_item_draws_an_opaque_surface_with_zero_texture_alpha() -> Result<()> {
+fn character_item_uses_base_alpha_to_blend_view_dependent_reflections() -> Result<()> {
     let mut asset = ModelAsset::sail_demo()?;
-    let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
-    texture.extend([0, 255, 0, 0]);
-    asset.textures[0] = storm_formats::texture::Texture::read(&texture)?;
+    let mut base = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    base.extend([0, 255, 0, 0]);
+    asset.textures[0] = storm_formats::texture::Texture::read(&base)?;
+    let mut environment = [storm_formats::TxHeader::CUBEMAP, 1, 1, 1, 21, 4]
+        .map(u32::to_le_bytes)
+        .concat();
+    // TX stores +Z first (blue) and -Z third (red).
+    for [b, g, r] in [[255, 0, 0], [0; 3], [0, 0, 255], [0; 3], [0; 3], [0; 3]] {
+        environment.extend([b, g, r, 255]);
+    }
+    asset
+        .environment_maps
+        .push(CubeTexture::read(&environment)?);
     asset.meshes = vec![assets::Mesh {
         lighting: None,
+        environment_map: Some(0),
         ship_node: None,
         dynamic: None,
         vertices: [[-1.0, -1.0, 0.0], [0.0, 1.0, 0.0], [1.0, -1.0, 0.0]]
@@ -27,25 +38,50 @@ fn character_item_draws_an_opaque_surface_with_zero_texture_alpha() -> Result<()
     }];
     let instance = crate::create_instance(wgpu::Backends::PRIMARY)?;
     let gpu = pollster::block_on(Gpu::request(&instance, None))?;
-    let camera = OrbitCamera::from_native_view(
-        [0.0, 0.0, -4.0],
-        [0.0; 3],
-        [0.0, 1.0, 0.0],
-        1.3,
-        [0.1, 50.0],
-    )?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let render = |mut scene: ModelScene| -> Result<usize> {
+    let render = |mut scene: ModelScene, eye_z| -> Result<[u8; 4]> {
         scene.set_native_model_matrix(Some(Mat4::IDENTITY.to_cols_array()))?;
+        let camera = OrbitCamera::from_native_view(
+            [0.0, 0.0, eye_z],
+            [0.0; 3],
+            [0.0, 1.0, 0.0],
+            1.3,
+            [0.1, 50.0],
+        )?;
         let image = crate::render_models_offscreen(&gpu, &mut [scene], &camera, 192, 108, 0.0)?;
-        Ok(image
-            .rgba
-            .chunks_exact(4)
-            .filter(|p| p[0] == 0 && p[1] > 120 && p[2] == 0)
-            .count())
+        let center = (54 * 192 + 96) * 4;
+        Ok(image.rgba[center..center + 4].try_into().unwrap())
     };
-    assert_eq!(render(ModelScene::new(&gpu, format, &asset)?)?, 0);
-    assert!(render(ModelScene::character_item(&gpu, format, &asset)?)? > 100);
+    let render_item =
+        |asset: &ModelAsset, eye_z| render(ModelScene::character_item(&gpu, format, asset)?, eye_z);
+
+    let green = [0, 255, 0, 255];
+    assert_ne!(render(ModelScene::new(&gpu, format, &asset)?, -4.0)?, green);
+    assert_eq!(render_item(&asset, -4.0)?, green);
+
+    asset.textures[0].mips[0].rgba[3] = 128;
+    let [r, g, b, a] = render_item(&asset, -4.0)?;
+    assert!(
+        r > 100 && (125..=129).contains(&g) && b < 25,
+        "{r}, {g}, {b}"
+    );
+    assert_eq!(a, 255);
+
+    asset.textures[0].mips[0].rgba[3] = 255;
+    let [r, g, b, a] = render_item(&asset, -4.0)?;
+    assert!(
+        r > 210 && g == 0 && b < 45 && a == 255,
+        "{r}, {g}, {b}, {a}"
+    );
+    let [r, g, b, a] = render_item(&asset, 4.0)?;
+    assert!(
+        r < 45 && g == 0 && b > 210 && a == 255,
+        "{r}, {g}, {b}, {a}"
+    );
+
+    asset.meshes[0].environment_map = None;
+    asset.environment_maps.clear();
+    assert_eq!(render_item(&asset, -4.0)?, green);
     Ok(())
 }
 
@@ -60,6 +96,7 @@ fn location_geometry_keeps_only_clockwise_faces() -> Result<()> {
     let right = left.map(|[x, y, z]| [x + 1.8, y, z]);
     asset.meshes = vec![assets::Mesh {
         lighting: None,
+        environment_map: None,
         ship_node: None,
         dynamic: None,
         vertices: left
@@ -126,6 +163,7 @@ fn location_point_light_uses_native_position_normal_range_and_attenuation() -> R
     asset.textures[0] = storm_formats::texture::Texture::read(&texture)?;
     asset.meshes = vec![assets::Mesh {
         lighting: None,
+        environment_map: None,
         ship_node: None,
         dynamic: None,
         vertices: [[-1.0, -1.0, 0.0], [0.0, 1.0, 0.0], [1.0, -1.0, 0.0]]
@@ -202,6 +240,7 @@ fn static_instances_render_each_placement_and_can_be_hidden() -> Result<()> {
     let mut asset = ModelAsset::sail_demo()?;
     asset.meshes = vec![assets::Mesh {
         lighting: None,
+        environment_map: None,
         ship_node: None,
         dynamic: None,
         vertices: [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]]
@@ -1106,6 +1145,7 @@ fn displaced_water_depth_occludes_a_submerged_surface() {
         .for_each(|p| p.copy_from_slice(&[255, 0, 0, 255]));
     asset.meshes = vec![Mesh {
         lighting: None,
+        environment_map: None,
         vertices: [
             [-1.0, 0.0, -1.0],
             [1.0, 0.0, -1.0],

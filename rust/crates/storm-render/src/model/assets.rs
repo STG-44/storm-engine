@@ -16,7 +16,7 @@ use std::{
 use storm_formats::{
     TxHeader,
     geometry::Geometry,
-    texture::{Mip, Texture},
+    texture::{CubeTexture, Mip, Texture},
 };
 mod particle_project;
 mod presentation;
@@ -37,6 +37,8 @@ pub struct LocationLighting {
 
 pub struct Mesh {
     pub lighting: Option<LayeredLighting>,
+    /// GM stage 1 sampled with generated reflection coordinates by EnvAmmoShader.
+    pub environment_map: Option<usize>,
     pub ship_node: Option<String>,
     pub dynamic: Option<super::DynamicMesh>,
     pub vertices: Vec<ModelVertex>,
@@ -51,6 +53,7 @@ impl Mesh {
         let ship_node = patch.origin.as_ref().map(|o| o.node.clone());
         Ok(Self {
             lighting: None,
+            environment_map: None,
             vertices: patch.vertices(SailWind::default(), 0.0)?,
             indices: patch.indices(),
             texture,
@@ -72,6 +75,7 @@ pub struct ModelAsset {
     pub ship_state: super::ShipState,
     pub meshes: Vec<Mesh>,
     pub textures: Vec<Texture>,
+    pub environment_maps: Vec<CubeTexture>,
     pub center: Vec3,
     pub radius: f32,
     pub geometry_files: usize,
@@ -164,7 +168,13 @@ fn find_optional_child(root: &Path, name: &str) -> Result<Option<PathBuf>> {
 struct NativeTextures {
     prefix: String,
     paths: TexturePaths,
-    lighting: Option<LocationLighting>,
+    material: NativeMaterial,
+}
+
+enum NativeMaterial {
+    Geometry,
+    Location(LocationLighting),
+    CharacterItem,
 }
 
 struct TextureFiles {
@@ -232,27 +242,13 @@ impl TextureFiles {
         })
     }
     fn find(&self, name: &str) -> Result<PathBuf> {
+        if self.native.is_some() {
+            return self
+                .find_native(name)?
+                .with_context(|| format!("native model texture not found: {name}"));
+        }
         let name = name.replace('\\', "/");
         let mut name = logical(Path::new(&name))?;
-        if let Some(native) = &self.native {
-            let requested = if is_shadow(&name) {
-                let lighting = native
-                    .lighting
-                    .as_ref()
-                    .context("native shadow texture needs location lighting settings")?;
-                let preset = lighting.shadow_map.replace('\\', "/");
-                let preset = logical(Path::new(preset.trim_matches('/')))?;
-                format!("lighting/{preset}/{}/{name}", self.model_dir)
-            } else {
-                format!("{}{name}", native.prefix)
-            };
-            return native
-                .paths
-                .candidates(&requested)?
-                .into_iter()
-                .find_map(|candidate| self.paths.get(&candidate.file).cloned())
-                .with_context(|| format!("native model texture not found: {requested}"));
-        }
         if !name.ends_with(".tx") {
             name.push_str(".tx");
         }
@@ -279,6 +275,30 @@ impl TextureFiles {
             "missing or ambiguous texture {name:?} under {}; select --texture-dir",
             self.root.display()
         )
+    }
+
+    fn find_native(&self, name: &str) -> Result<Option<PathBuf>> {
+        let native = self
+            .native
+            .as_ref()
+            .context("missing native texture settings")?;
+        let name = name.replace('\\', "/");
+        let name = logical(Path::new(&name))?;
+        let requested = if is_shadow(&name) {
+            let NativeMaterial::Location(lighting) = &native.material else {
+                bail!("native shadow texture needs location lighting settings");
+            };
+            let preset = lighting.shadow_map.replace('\\', "/");
+            let preset = logical(Path::new(preset.trim_matches('/')))?;
+            format!("lighting/{preset}/{}/{name}", self.model_dir)
+        } else {
+            format!("{}{name}", native.prefix)
+        };
+        Ok(native
+            .paths
+            .candidates(&requested)?
+            .into_iter()
+            .find_map(|candidate| self.paths.get(&candidate.file).cloned()))
     }
 }
 
@@ -401,6 +421,7 @@ impl ModelAsset {
             let indices = rigging.indices();
             asset.meshes.push(Mesh {
                 lighting: None,
+                environment_map: None,
                 vertices,
                 indices,
                 texture,
@@ -450,6 +471,7 @@ impl ModelAsset {
             ship: Default::default(),
             ship_state: Default::default(),
             meshes: vec![Mesh::sail(quad, 0)?, Mesh::sail(triangle, 0)?],
+            environment_maps: Vec::new(),
             textures: vec![Texture {
                 header: TxHeader {
                     flags: 0,
@@ -544,7 +566,27 @@ impl ModelAsset {
         texture_prefix: &str,
         texture_paths: &TexturePaths,
     ) -> Result<Self> {
-        Self::load_native_geometry(path, game, texture_prefix, texture_paths, None)
+        Self::load_native_geometry(
+            path,
+            game,
+            texture_prefix,
+            texture_paths,
+            NativeMaterial::Geometry,
+        )
+    }
+
+    pub fn load_character_item(
+        path: &Path,
+        game: &Path,
+        texture_paths: &TexturePaths,
+    ) -> Result<Self> {
+        Self::load_native_geometry(
+            path,
+            game,
+            "ammo/",
+            texture_paths,
+            NativeMaterial::CharacterItem,
+        )
     }
 
     pub fn load_location_geometry(
@@ -559,7 +601,7 @@ impl ModelAsset {
             game,
             texture_prefix,
             texture_paths,
-            Some(lighting.clone()),
+            NativeMaterial::Location(lighting.clone()),
         )
     }
 
@@ -568,7 +610,7 @@ impl ModelAsset {
         game: &Path,
         texture_prefix: &str,
         texture_paths: &TexturePaths,
-        lighting: Option<LocationLighting>,
+        material: NativeMaterial,
     ) -> Result<Self> {
         let prefix = texture_prefix.replace('\\', "/").to_ascii_lowercase();
         if !prefix.is_empty() {
@@ -587,7 +629,7 @@ impl ModelAsset {
             Some(NativeTextures {
                 prefix,
                 paths: texture_paths.clone(),
-                lighting,
+                material,
             }),
             None,
         )
@@ -621,7 +663,7 @@ impl ModelAsset {
             Some(NativeTextures {
                 prefix: prefix.into(),
                 paths: texture_paths.clone(),
-                lighting: None,
+                material: NativeMaterial::Geometry,
             }),
             Some(Overlay::Character(skeleton)),
         )
@@ -646,7 +688,7 @@ impl ModelAsset {
             Some(NativeTextures {
                 prefix: String::new(),
                 paths: texture_paths.clone(),
-                lighting: None,
+                material: NativeMaterial::Geometry,
             }),
             Some(Overlay::Sails(damage)),
         )
@@ -758,6 +800,7 @@ impl ModelAsset {
                 ship_state: Default::default(),
                 meshes: Vec::new(),
                 textures: vec![white],
+                environment_maps: Vec::new(),
                 center: Vec3::ZERO,
                 radius: 1.0,
                 geometry_files: 0,
@@ -766,6 +809,7 @@ impl ModelAsset {
             },
             files,
             cache: BTreeMap::new(),
+            environment_cache: BTreeMap::new(),
             active: BTreeSet::new(),
             single: options.single_mesh,
             preview,
@@ -884,6 +928,7 @@ struct Builder {
     asset: ModelAsset,
     files: Option<TextureFiles>,
     cache: BTreeMap<PathBuf, usize>,
+    environment_cache: BTreeMap<PathBuf, usize>,
     active: BTreeSet<PathBuf>,
     single: bool,
     preview: bool,
@@ -944,6 +989,7 @@ impl Builder {
         let indices = rigging.indices();
         self.asset.meshes.push(Mesh {
             lighting: None,
+            environment_map: None,
             vertices,
             indices,
             texture,
@@ -988,6 +1034,18 @@ impl Builder {
         let id = self.asset.textures.len();
         self.asset.textures.push(texture);
         self.cache.insert(path, id);
+        Ok(id)
+    }
+    fn environment_map(&mut self, path: PathBuf) -> Result<usize> {
+        if let Some(&id) = self.environment_cache.get(&path) {
+            return Ok(id);
+        }
+        let cube = CubeTexture::read(&read_asset_bytes(&path)?)
+            .with_context(|| format!("decode {}", path.display()))?;
+        self.reserve(cube.faces.iter().flatten().map(|mip| mip.rgba.len()).sum())?;
+        let id = self.asset.environment_maps.len();
+        self.asset.environment_maps.push(cube);
+        self.environment_cache.insert(path, id);
         Ok(id)
     }
     fn node(
@@ -1071,12 +1129,17 @@ impl Builder {
         }
         let normals = world.inverse().transpose();
         let include_body = self.overlay.is_none() || skeleton.is_some();
-        let location_lighting = self
+        let native_material = self
             .files
             .as_ref()
             .and_then(|files| files.native.as_ref())
-            .and_then(|native| native.lighting.as_ref());
+            .map(|native| &native.material);
+        let location_lighting = match native_material {
+            Some(NativeMaterial::Location(lighting)) => Some(lighting),
+            _ => None,
+        };
         let location_material = location_lighting.is_some();
+        let character_item = matches!(native_material, Some(NativeMaterial::CharacterItem));
         let authored_diffuse = location_lighting.is_some_and(|settings| settings.authored_diffuse);
         let colors = location_lighting
             .map(|lighting| baked_colors(path, &model, &lighting.vertex_colors))
@@ -1088,7 +1151,7 @@ impl Builder {
                 continue;
             }
             let mat = &model.materials[object.material];
-            let base = if location_material {
+            let base = if location_material || character_item {
                 mat.texture_stages[0]
             } else {
                 mat.texture
@@ -1103,6 +1166,13 @@ impl Builder {
                     .transpose()?
             } else {
                 None
+            };
+            let environment_map = match (&self.files, mat.texture_stages[1]) {
+                (Some(files), Some(stage)) if character_item => files
+                    .find_native(&model.textures[stage])?
+                    .map(|path| self.environment_map(path))
+                    .transpose()?,
+                _ => None,
             };
             let lighting = (authored_diffuse
                 || colors.is_some()
@@ -1168,6 +1238,7 @@ impl Builder {
                 .collect();
             self.asset.meshes.push(Mesh {
                 lighting,
+                environment_map,
                 vertices,
                 indices,
                 texture,

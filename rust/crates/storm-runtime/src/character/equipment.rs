@@ -137,16 +137,12 @@ impl Equipment {
             pose_matrix(pose),
             attachments.map(|(_, socket)| socket),
         );
-        for (slot, ((id, _), matrix)) in attachments.into_iter().zip(matrices).enumerate() {
+        for ((id, _), matrix) in attachments.into_iter().zip(matrices) {
             if let (Some(id), Some(matrix)) = (id, matrix)
                 && let Some(mut draw) = models.loaded(id)?
             {
                 draw.matrix = matrix;
-                draw.part = if slot < MOUNTS.len() {
-                    DrawPart::Character
-                } else {
-                    DrawPart::CharacterItem
-                };
+                draw.part = DrawPart::CharacterItem;
                 models.queue_draw(draw)?;
             }
         }
@@ -162,7 +158,7 @@ fn load_item_model(
     if name.is_empty() {
         return Ok(None);
     }
-    let (path, asset) = match models.load_geometry(&format!("Ammo/{name}"), "ammo/") {
+    let (path, asset) = match models.load_character_item(name) {
         Ok(model) => model,
         Err(error) => {
             eprintln!("Character equipment {name}: {error:#}");

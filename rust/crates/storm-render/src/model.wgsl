@@ -14,6 +14,7 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 struct Object { matrix:mat4x4<f32>, damage:vec3<u32>, ambient:u32, uv_offset:vec4<f32>, }
 @group(0) @binding(1) var<uniform> object: Object;
+const ENVIRONMENT_REFLECTION: u32 = 8u;
 @group(1) @binding(0) var surface: texture_2d<f32>;
 @group(1) @binding(1) var surface_sampler: sampler;
 
@@ -24,6 +25,7 @@ struct Output {
     @location(2) color: vec4<f32>,
     @location(3) world_position: vec3<f32>,
     @location(4) uv1: vec2<f32>,
+    @location(5) reflection_direction: vec3<f32>,
 }
 
 @vertex fn vertex_main(
@@ -84,6 +86,14 @@ fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, uv1:vec2<f32
     }
     output.uv = uv + object.uv_offset.xy;
     output.uv1 = uv1 + object.uv_offset.zw;
+    if (object.damage.z & ENVIRONMENT_REFLECTION) != 0u {
+        // BLADE's inverse view rotation makes the generated reflection world-space.
+        // Restore the native Z direction before sampling the authored cube map.
+        let incident = world_position.xyz - camera.eye_time.xyz;
+        let view_ray = incident * inverseSqrt(max(dot(incident, incident), 1e-12));
+        let n = output.normal * inverseSqrt(max(dot(output.normal, output.normal), 1e-12));
+        output.reflection_direction = reflect(view_ray, n) * vec3f(1.0, 1.0, -1.0);
+    }
     output.color = color;
     output.world_position = world_position.xyz;
     return output;
@@ -92,6 +102,7 @@ fn model_vertex(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>, uv1:vec2<f32
 @group(1) @binding(2) var auxiliary_texture:texture_2d<f32>;
 @group(1) @binding(3) var mask_wrap:sampler;
 @group(1) @binding(4) var mask_mirror_u:sampler;
+@group(1) @binding(5) var environment_map: texture_cube<f32>;
 fn sail_mask_uv(uv:vec2<f32>)->vec2<f32> {
     // SAILONE::SetTexGrid tu3/tv3. V offset distinguishes the two topologies.
     return vec2(1.0+uv.x*0.5,uv.y*0.5+select(0.0,0.5,object.damage.y!=0u));
@@ -154,7 +165,7 @@ fn lit_model_color(input: Output, color: vec3<f32>) -> vec3<f32> {
 }
 
 // The original fixed-function stages interpolate and multiply encoded
-// channels. Baked material views bypass sampler sRGB decoding.
+// channels. Encoded material views bypass sampler sRGB decoding.
 fn decode_srgb(rgb: vec3<f32>) -> vec3<f32> {
     return select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
 }
@@ -181,9 +192,14 @@ fn model_color(input: Output, base: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment fn character_item_fragment(input: Output) -> @location(0) vec4<f32> {
-    // EnvAmmoShader reserves the base texture's alpha for environment reflection.
     let texel = textureSample(surface, surface_sampler, input.uv);
-    return vec4(model_color(input, texel.rgb), 1.0);
+    let diffuse = saturate(lit_model_color(input, vec3f(1.0)));
+    var rgb = saturate(2.0 * texel.rgb * diffuse);
+    if (object.damage.z & ENVIRONMENT_REFLECTION) != 0u {
+        let environment = textureSample(environment_map, surface_sampler, input.reflection_direction);
+        rgb = mix(rgb, environment.rgb, texel.a);
+    }
+    return vec4(decode_srgb(rgb), 1.0);
 }
 
 @fragment fn location_windows_fragment(input: Output) -> @location(0) vec4<f32> {

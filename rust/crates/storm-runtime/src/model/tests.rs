@@ -2630,10 +2630,26 @@ fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> 
     let resource = files.0.join("RESOURCE");
     let hand_items = resource.join("MODELS/Ammo/HandsItems");
     std::fs::create_dir_all(&hand_items)?;
-    std::fs::copy(
-        resource.join("MODELS/Ammo/saber.gm"),
-        hand_items.join("Cup.gm"),
-    )?;
+    // Add EnvAmmo to stage 1 of the single-UV GM. This technique generates its UVs.
+    let mut gm = std::fs::read(resource.join("MODELS/Ammo/saber.gm"))?;
+    let name_offset = word(&gm, 2);
+    let names_end = 72 + name_offset;
+    let materials = names_end + 4 * (word(&gm, 3) + word(&gm, 4));
+    assert_eq!(word(&gm, 4), 1);
+    set(&mut gm[materials..], 7, 2);
+    set(&mut gm[materials..], 11, 1);
+    gm.splice(materials..materials, (name_offset as u32).to_le_bytes());
+    let env_name = b"EnvAmmo.tga\0";
+    gm.splice(names_end..names_end, env_name.iter().copied());
+    set(&mut gm, 2, name_offset + env_name.len());
+    set(&mut gm, 4, 2);
+    std::fs::write(hand_items.join("Cup.gm"), gm)?;
+    let env_path = resource.join("Textures/Ammo/EnvAmmo.tga.tx");
+    let mut env = [storm_formats::TxHeader::CUBEMAP, 1, 1, 1, 21, 4]
+        .map(u32::to_le_bytes)
+        .concat();
+    env.extend([11, 22, 33, 255].repeat(6));
+    std::fs::write(&env_path, env)?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
     std::fs::write(
         resource.join("animation/hero.ani"),
@@ -2721,6 +2737,11 @@ fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> 
     engine.frame(60)?;
     let cup = item()?.context("cup at the first item marker")?;
     assert_eq!(cup.part, DrawPart::CharacterItem);
+    let environment = cup.asset.meshes[0].environment_map.context("GM stage 1")?;
+    assert_eq!(
+        cup.asset.environment_maps[environment].faces[0][0].rgba,
+        [33, 22, 11, 255]
+    );
     assert!((cup.matrix[12] - 0.67).abs() < 1e-5);
     assert!((cup.matrix[13] - 5.65).abs() < 1e-5);
     assert_eq!(cup.matrix[14], -2.0);
@@ -2755,6 +2776,9 @@ fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> 
     assert!(models.draws()?.iter().all(|draw| draw.entity != carried));
     engine.frame(0)?;
     assert!(models.draws()?.is_empty());
+    std::fs::remove_file(env_path)?;
+    let (_, without_map) = models.load_character_item("HandsItems/cup")?;
+    assert!(without_map.meshes[0].environment_map.is_none());
     Ok(())
 }
 
@@ -2858,7 +2882,7 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
     assert_eq!(first.part, DrawPart::Character);
     assert_eq!(&first.matrix[12..15], &[1.0, 4.0, -2.0]);
     assert_eq!(first.character_frame, Some(0.0));
-    assert_eq!(saber.part, DrawPart::Character);
+    assert_eq!(saber.part, DrawPart::CharacterItem);
     assert_eq!(saber.character_frame, None);
     assert_eq!(&saber.matrix[12..15], &[0.6, 4.8, -2.0]);
     engine.emit_event("gesture", &mut Message::new("", vec![])?)?;

@@ -480,6 +480,7 @@ fn instance(
 fn asset(texture: Texture) -> ModelAsset {
     let mesh = Mesh {
         lighting: None,
+        environment_map: None,
         ship_node: None,
         dynamic: None,
         vertices: [
@@ -509,6 +510,7 @@ fn asset(texture: Texture) -> ModelAsset {
         ship_state: Default::default(),
         meshes: vec![mesh],
         textures: vec![texture],
+        environment_maps: Vec::new(),
         center: Vec3::ZERO,
         radius: 1.0,
         geometry_files: 0,

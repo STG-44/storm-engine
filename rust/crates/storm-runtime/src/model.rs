@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
@@ -206,14 +206,19 @@ impl Models {
         name: &str,
         prefix: &str,
     ) -> Result<(PathBuf, Rc<ModelAsset>)> {
-        self.load_geometry_with_lighting(name, prefix, None)
+        self.load_model_asset(name, |path, game, paths| {
+            ModelAsset::load_geometry_with_paths(path, game, prefix, paths)
+        })
     }
 
-    fn load_geometry_with_lighting(
+    pub(crate) fn load_character_item(&self, name: &str) -> Result<(PathBuf, Rc<ModelAsset>)> {
+        self.load_model_asset(&format!("Ammo/{name}"), ModelAsset::load_character_item)
+    }
+
+    fn load_model_asset(
         &self,
         name: &str,
-        prefix: &str,
-        lighting: Option<&storm_render::model::LocationLighting>,
+        load: impl FnOnce(&Path, &Path, &TexturePaths) -> Result<ModelAsset>,
     ) -> Result<(PathBuf, Rc<ModelAsset>)> {
         let path = self.0.game.resolve(&format!("RESOURCE/MODELS/{name}.gm"))?;
         let paths = self
@@ -221,17 +226,8 @@ impl Models {
             .texture_paths
             .try_borrow()
             .context("reentrant renderer texture paths")?;
-        let asset = match lighting {
-            Some(lighting) => ModelAsset::load_location_geometry(
-                &path,
-                self.0.game.root(),
-                prefix,
-                &paths,
-                lighting,
-            ),
-            None => ModelAsset::load_geometry_with_paths(&path, self.0.game.root(), prefix, &paths),
-        }
-        .with_context(|| format!("load native MODELR geometry {name}"))?;
+        let asset = load(&path, self.0.game.root(), &paths)
+            .with_context(|| format!("load native MODELR geometry {name}"))?;
         Ok((path, Rc::new(asset)))
     }
 
@@ -247,7 +243,9 @@ impl Models {
         prefix: &str,
         lighting: &storm_render::model::LocationLighting,
     ) -> Result<()> {
-        let (path, asset) = self.load_geometry_with_lighting(name, prefix, Some(lighting))?;
+        let (path, asset) = self.load_model_asset(name, |path, game, paths| {
+            ModelAsset::load_location_geometry(path, game, prefix, paths, lighting)
+        })?;
         self.set_asset(id, asset, Some(path))
     }
 
