@@ -2783,6 +2783,151 @@ fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> 
 }
 
 #[test]
+fn scripted_shot_cues_switch_the_pistol_and_stop_when_the_script_replaces_the_action() -> Result<()>
+{
+    let files = player_fixture()?;
+    let resource = files.0.join("RESOURCE");
+    let hero = resource.join("MODELS/Characters/Hero.gm");
+    std::fs::write(
+        &hero,
+        with_labels(
+            &std::fs::read(&hero)?,
+            &[
+                ("sockets", "gun_belt", [0.35, 0.6, 0.0]),
+                ("sockets", "gun_hand", [-0.3, 1.4, 0.0]),
+            ],
+        ),
+    )?;
+    std::fs::copy(
+        resource.join("MODELS/Ammo/saber.gm"),
+        resource.join("MODELS/Ammo/Pistol.gm"),
+    )?;
+    std::fs::write(
+        resource.join("animation/hero.ani"),
+        r#"animation=hero.an
+        [idle_1]
+        start_time=0
+        end_time=2
+        [Shot]
+        start_time=0
+        end_time=3
+        event="To hand", 25%, normal
+        event="Fire", 50%, normal
+        event="To belt", 75%, normal
+        [Other]
+        start_time=0
+        end_time=3
+        event="To hand", 25%, normal
+        event="Fire", 50%, normal
+        [CustomShot]
+        start_time=0
+        end_time=3
+        event="TO HAND", 1, normal
+        event="fire", 2, normal
+        event="To belt", 2, normal
+        "#,
+    )?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, actor;
+        int interrupt;
+        #event_handler("other", "Other");
+        #event_handler("shot", "Shot");
+        #event_handler("custom", "Custom");
+        #event_handler("stow", "Stow");
+        #event_handler("ActorMakeShot", "OnShot");
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "lssll", 30100, "locators", "", 10, 0);
+            SendMessage(loc, "l", 30130);
+            actor.index = 19;
+            CreateEntity(&actor, "NPCharacter");
+            SendMessage(actor, "lss", 30200, "hero", "hero");
+            SendMessage(actor, "lss", 30212, "RLD", "Entry");
+            SendMessage(actor, "ls", 30361, "Pistol");
+        }
+        void Other() { SendMessage(actor, "ls", 30350, "Other"); }
+        void Shot() { SendMessage(actor, "ls", 30350, "shot"); }
+        void Custom() {
+            actor.actions.shot = "customshot";
+            interrupt = 1;
+            SendMessage(actor, "ls", 30350, "CustomShot");
+        }
+        void Stow() { SendMessage(actor, "lsl", 30373, "GunBelt", true); }
+        void OnShot() {
+            aref shooter = GetEventData();
+            if (shooter.index == 19) Trace("ActorMakeShot");
+            if (interrupt) SendMessage(shooter, "ls", 30350, "idle_1");
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = trace.clone();
+    host.set_trace_sink(move |line| {
+        sink.borrow_mut().push(line.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    let pistol = || -> Result<Draw> {
+        let draws = models.draws()?;
+        assert_eq!(draws.len(), 2);
+        assert_eq!(draws[1].part, DrawPart::CharacterItem);
+        Ok(draws[1].clone())
+    };
+    engine.frame(0)?;
+    let pistol_id = pistol()?.entity;
+    let check_mount = |height: f32| -> Result<()> {
+        let pistol = pistol()?;
+        assert_eq!(pistol.entity, pistol_id);
+        assert!(
+            (pistol.matrix[13] - height).abs() < 1e-5,
+            "{:?}",
+            pistol.matrix
+        );
+        Ok(())
+    };
+    check_mount(4.6)?;
+    let mut event = Message::new("", vec![])?;
+    engine.emit_event("other", &mut event)?;
+    engine.frame(220)?;
+    check_mount(4.6)?;
+    assert!(trace.borrow().is_empty());
+
+    engine.emit_event("shot", &mut event)?;
+    engine.frame(74)?;
+    check_mount(4.6)?;
+    engine.frame(2)?;
+    check_mount(5.4)?;
+    assert!(trace.borrow().is_empty());
+    engine.frame(75)?;
+    check_mount(5.4)?;
+    assert_eq!(trace.borrow().as_slice(), ["ActorMakeShot"]);
+    engine.frame(75)?;
+    check_mount(4.6)?;
+
+    engine.emit_event("custom", &mut event)?;
+    engine.frame(102)?;
+    check_mount(5.4)?;
+    engine.frame(100)?;
+    check_mount(5.4)?; // The callback discarded the remaining belt cue in that substep.
+    assert_eq!(
+        trace.borrow().as_slice(),
+        ["ActorMakeShot", "ActorMakeShot"]
+    );
+    engine.emit_event("stow", &mut event)?;
+    engine.frame(0)?;
+    check_mount(4.6)?;
+    Ok(())
+}
+
+#[test]
 fn character_entry_and_exit_fade_before_notifying_the_script() -> Result<()> {
     let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;

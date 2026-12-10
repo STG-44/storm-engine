@@ -468,6 +468,10 @@ impl Engine {
                             .emit(name, &mut message, &mut self.host, self.limits)?;
                         continue;
                     }
+                    CharacterEffect::GunMount { origin, in_hand } => {
+                        characters.set_animation_gun_mount(location, origin.actor, in_hand)?;
+                        continue;
+                    }
                     CharacterEffect::Ring(ring) => (ring.owner, ring.message()?),
                     CharacterEffect::Splash([x, y, z]) => (
                         location_effects,

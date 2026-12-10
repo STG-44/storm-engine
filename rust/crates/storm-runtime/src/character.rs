@@ -481,6 +481,18 @@ impl Characters {
         actor.upgrade()
     }
 
+    pub(crate) fn set_animation_gun_mount(
+        &self,
+        location: EntityId,
+        actor: EntityId,
+        in_hand: bool,
+    ) -> Result<()> {
+        if let Some(actor) = self.location_actor(location, actor) {
+            actor.try_borrow_mut()?.equipment.draw_gun(in_hand);
+        }
+        Ok(())
+    }
+
     pub(crate) fn start_player_jump(
         &self,
         location: EntityId,
@@ -829,6 +841,10 @@ pub(crate) struct CharacterStep {
 pub(crate) enum CharacterEffect {
     Sound(Cow<'static, str>, [f32; 3], Option<AnimationOrigin>),
     AnimationEvent(AnimationOrigin, AnimationEvent),
+    GunMount {
+        origin: AnimationOrigin,
+        in_hand: bool,
+    },
     Splash([f32; 3]),
     Ring(RingRequest),
 }
@@ -837,6 +853,7 @@ pub(crate) enum AnimationEvent {
     End,
     Body,
     Item(ItemAction, i32),
+    ActorMakeShot,
 }
 
 impl AnimationEvent {
@@ -845,6 +862,7 @@ impl AnimationEvent {
         let (name, format, values) = match self {
             Self::End => ("Location_Character_EndAction", "i", vec![actor]),
             Self::Body => ("Event_ChrSnd_Body", "i", vec![actor]),
+            Self::ActorMakeShot => ("ActorMakeShot", "i", vec![actor]),
             Self::Item(action, index) => (
                 "Location_CharacterItemAction",
                 "isl",
@@ -862,7 +880,7 @@ impl AnimationEvent {
 impl CharacterEffect {
     pub(crate) fn animation_origin(&self) -> Option<&AnimationOrigin> {
         match self {
-            Self::AnimationEvent(origin, _) => Some(origin),
+            Self::AnimationEvent(origin, _) | Self::GunMount { origin, .. } => Some(origin),
             Self::Sound(_, _, origin) => origin.as_ref(),
             Self::Splash(_) | Self::Ring(_) => None,
         }
@@ -908,6 +926,17 @@ impl AnimationCues<'_> {
                 }
                 ActionCue::Item(action, index) => {
                     self.event(AnimationEvent::Item(*action, *index));
+                    continue;
+                }
+                ActionCue::GunMount { in_hand } => {
+                    self.effects.push(CharacterEffect::GunMount {
+                        origin: self.origin.clone(),
+                        in_hand: *in_hand,
+                    });
+                    continue;
+                }
+                ActionCue::ActorMakeShot => {
+                    self.event(AnimationEvent::ActorMakeShot);
                     continue;
                 }
             };
@@ -2022,7 +2051,14 @@ impl Actor {
                 let Some(model) = &mut self.model else {
                     return Ok(0);
                 };
-                let next = model.source.character_action(name, false);
+                let shot = self
+                    .root
+                    .and_then(|root| context.store.child(root, "actions"))
+                    .and_then(|actions| context.store.value(actions, Some("shot")))
+                    .unwrap_or("Shot");
+                let next = model
+                    .source
+                    .scripted_action(name, name.eq_ignore_ascii_case(shot));
                 if !name.is_empty() && next.is_none() {
                     return Ok(0);
                 }

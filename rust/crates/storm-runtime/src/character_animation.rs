@@ -80,6 +80,8 @@ pub(crate) enum ActionCue {
     Alias(String),
     Body,
     Item(ItemAction, i32),
+    GunMount { in_hand: bool },
+    ActorMakeShot,
 }
 
 #[derive(Clone, Copy)]
@@ -146,6 +148,19 @@ impl CharacterAnimation {
     }
 
     pub(crate) fn character_action(&self, name: &str, repeat: bool) -> Option<CharacterAction> {
+        self.load_character_action(name, repeat, false)
+    }
+
+    pub(crate) fn scripted_action(&self, name: &str, shot: bool) -> Option<CharacterAction> {
+        self.load_character_action(name, false, shot)
+    }
+
+    fn load_character_action(
+        &self,
+        name: &str,
+        repeat: bool,
+        shot: bool,
+    ) -> Option<CharacterAction> {
         let animation = self.action_with_loop_default(name, repeat)?;
         let cues = self
             .action_events(name, animation)
@@ -159,6 +174,12 @@ impl CharacterAnimation {
                         ActionCue::Body
                     } else if let Some((action, index)) = ItemAction::parse(name) {
                         ActionCue::Item(action, index)
+                    } else if shot && name.eq_ignore_ascii_case("To hand") {
+                        ActionCue::GunMount { in_hand: true }
+                    } else if shot && name.eq_ignore_ascii_case("To belt") {
+                        ActionCue::GunMount { in_hand: false }
+                    } else if shot && name.eq_ignore_ascii_case("Fire") {
+                        ActionCue::ActorMakeShot
                     } else {
                         let alias = name
                             .strip_prefix("SndAlliace_")
