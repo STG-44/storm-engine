@@ -67,6 +67,14 @@ fn character_item_uses_base_alpha_to_blend_view_dependent_reflections() -> Resul
     );
     assert_eq!(a, 255);
 
+    let mut faded = ModelScene::character_animation(&gpu, format, &asset, Some(false))?;
+    faded.set_character_opacity(0.25);
+    let [r, g, b, a] = render(faded, -4.0)?;
+    assert!(
+        r == 0 && (134..=138).contains(&g) && b == 0 && a == 255,
+        "{r}, {g}, {b}, {a}"
+    );
+
     asset.textures[0].mips[0].rgba[3] = 255;
     let [r, g, b, a] = render_item(&asset, -4.0)?;
     assert!(

@@ -50,6 +50,7 @@ struct Owner {
     asset: std::rc::Weak<ModelAsset>,
     part: DrawPart,
     instanced: bool,
+    character_blend_depth_write: Option<bool>,
 }
 impl Owner {
     fn for_draw(draw: &Draw) -> Self {
@@ -59,12 +60,14 @@ impl Owner {
             asset: Rc::downgrade(&draw.asset),
             part: draw.part,
             instanced: draw.instances.is_some(),
+            character_blend_depth_write: character_blend_depth_write(draw),
         }
     }
     fn matches(&self, draw: &Draw) -> bool {
         self.key() == draw_key(draw)
             && self.revision == draw.revision
             && self.instanced == draw.instances.is_some()
+            && self.character_blend_depth_write == character_blend_depth_write(draw)
             && self
                 .asset
                 .upgrade()
@@ -74,6 +77,13 @@ impl Owner {
         (self.id, self.part)
     }
 }
+fn character_blend_depth_write(draw: &Draw) -> Option<bool> {
+    (draw.opacity < 1.0 && matches!(draw.part, DrawPart::Character | DrawPart::CharacterItem))
+        // RTuner disables depth writes below half opacity for the body.
+        // BLADE draws equipment separately with the default depth state.
+        .then_some(draw.part == DrawPart::CharacterItem || draw.opacity >= 0.5)
+}
+
 fn draw_key(draw: &Draw) -> (u64, DrawPart) {
     (draw.entity.raw(), draw.part)
 }
@@ -122,6 +132,7 @@ impl ModelScenes {
         let mut ids = BTreeSet::new();
         let mut replacements = BTreeMap::new();
         for draw in draws {
+            ensure!((0.0..=1.0).contains(&draw.opacity), "invalid model opacity");
             let count = counts.entry(draw.part).or_default();
             *count += 1;
             ensure!(
@@ -170,12 +181,20 @@ impl ModelScenes {
         // scenes. Device loss/OOM are outside this checked setup boundary.
         for draw in draws {
             if !self.owners.iter().any(|owner| owner.matches(draw)) {
+                let blend_depth_write = character_blend_depth_write(draw);
                 let mut scene = if matches!(draw.part, DrawPart::Grass(_)) {
                     ModelScene::grass(gpu, self.format, &draw.asset)?
                 } else if draw.instances.is_some() {
                     ModelScene::instanced(gpu, self.format, &draw.asset)?
                 } else if matches!(draw.part, DrawPart::MenuItem(..)) {
                     ModelScene::menu(gpu, self.format, &draw.asset)?
+                } else if draw.part == DrawPart::Character || blend_depth_write.is_some() {
+                    ModelScene::character_animation(
+                        gpu,
+                        self.format,
+                        &draw.asset,
+                        blend_depth_write,
+                    )?
                 } else if draw.part == DrawPart::CharacterItem {
                     ModelScene::character_item(gpu, self.format, &draw.asset)?
                 } else if draw.part == DrawPart::LocationGeometry {
@@ -232,6 +251,7 @@ impl ModelScenes {
             );
             scene.set_point_lights(nearest.into_iter().map(|index| lights[index]));
             scene.set_uv_offset(draw.uv_offset);
+            scene.set_character_opacity(draw.opacity);
             if let Some(frame) = draw.character_frame {
                 scene.set_character_frame(frame);
             }

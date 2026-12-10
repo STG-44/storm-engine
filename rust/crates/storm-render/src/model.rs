@@ -555,6 +555,7 @@ struct ObjectUniform {
     damage: [u32; 3],
     ambient: u32,
     uv_offset: [f32; 4],
+    appearance: [f32; 4],
 }
 impl ObjectUniform {
     fn new(matrix: Mat4, mask: u16, triangle: bool, ambient: u32, uv_offset: [f32; 4]) -> Self {
@@ -563,7 +564,13 @@ impl ObjectUniform {
             damage: [u32::from(mask), u32::from(triangle), 0],
             ambient,
             uv_offset,
+            appearance: [1.0, 0.0, 0.0, 0.0],
         }
+    }
+    fn character_opacity(mut self, opacity: f32) -> Self {
+        // AnimationBlend reads the eight-bit alpha of D3DRS_TEXTUREFACTOR.
+        self.appearance[0] = (opacity * 255.0).floor() / 255.0;
+        self
     }
     fn native_normals(mut self, enabled: bool) -> Self {
         self.damage[2] |= u32::from(enabled);
@@ -631,6 +638,7 @@ struct DrawMesh {
 enum Material {
     Opaque,
     CharacterItem,
+    Character { blend_depth_write: Option<bool> },
     Menu,
     LocationGeometry,
     LocationWindows,
@@ -639,6 +647,16 @@ enum Material {
 }
 
 impl Material {
+    fn transparent(self) -> bool {
+        self.transparent_location()
+            || matches!(
+                self,
+                Self::Character {
+                    blend_depth_write: Some(_)
+                }
+            )
+    }
+
     fn transparent_location(self) -> bool {
         matches!(self, Self::LocationWindows | Self::LocationWaterfall)
     }
@@ -661,6 +679,7 @@ pub struct ModelScene {
     pose: ModelPose,
     model_root: Option<Mat4>,
     character_frame: f32,
+    character_opacity: f32,
     ambient: u32,
     uv_offset: [f32; 4],
     waves: storm_sim::Waves,
@@ -882,6 +901,21 @@ fn model_camera_group(
 impl ModelScene {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
         Self::with_material(gpu, format, asset, Material::Opaque, 0)
+    }
+
+    pub fn character_animation(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        asset: &ModelAsset,
+        blend_depth_write: Option<bool>,
+    ) -> Result<Self> {
+        Self::with_material(
+            gpu,
+            format,
+            asset,
+            Material::Character { blend_depth_write },
+            0,
+        )
     }
 
     pub fn character_item(
@@ -1151,6 +1185,8 @@ impl ModelScene {
         let encoded_layers = |mesh: &Mesh| {
             if character_item {
                 Some((mesh.texture, mesh.environment_map))
+            } else if matches!(material, Material::Character { .. }) {
+                Some((mesh.texture, None))
             } else {
                 mesh.lighting
                     .map(|lighting| (mesh.texture, lighting.detail))
@@ -1286,7 +1322,12 @@ impl ModelScene {
             format,
             blend: (!matches!(
                 material,
-                Material::Opaque | Material::CharacterItem | Material::LocationGeometry
+                Material::Opaque
+                    | Material::CharacterItem
+                    | Material::Character {
+                        blend_depth_write: None
+                    }
+                    | Material::LocationGeometry
             ))
             .then_some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
@@ -1339,7 +1380,14 @@ impl ModelScene {
                 Default::default()
             },
             depth_stencil: depth.clone().map(|mut state| {
-                if material.transparent_location() {
+                if material.transparent_location()
+                    || matches!(
+                        material,
+                        Material::Character {
+                            blend_depth_write: Some(false)
+                        }
+                    )
+                {
                     state.depth_write_enabled = Some(false);
                 }
                 state
@@ -1350,6 +1398,7 @@ impl ModelScene {
                 entry_point: Some(match material {
                     Material::Opaque | Material::LocationGeometry => "fragment_main",
                     Material::CharacterItem => "character_item_fragment",
+                    Material::Character { .. } => "character_animation_fragment",
                     Material::Menu => "menu_fragment",
                     Material::LocationWindows => "location_windows_fragment",
                     Material::LocationWaterfall => "location_waterfall_fragment",
@@ -1517,6 +1566,7 @@ impl ModelScene {
             native_pose_math: false,
             model_root: None,
             character_frame: 0.0,
+            character_opacity: 1.0,
             ambient: 0,
             uv_offset: [0.0; 4],
             point_light_count: 0,
@@ -1594,6 +1644,10 @@ impl ModelScene {
     pub fn set_uv_offset(&mut self, offset: [f32; 4]) {
         self.uv_offset = offset;
     }
+    pub fn set_character_opacity(&mut self, opacity: f32) {
+        self.character_opacity = opacity.clamp(0.0, 1.0);
+    }
+
     pub fn set_character_frame(&mut self, frame: f32) {
         self.character_frame = frame;
     }
@@ -2066,17 +2120,11 @@ impl ModelScene {
             Water::Configured(renderer, _) => renderer.encode(&mut pass),
         }
         for particles in [false, true] {
-            for scene in scenes
-                .iter()
-                .filter(|scene| !scene.material.transparent_location())
-            {
+            for scene in scenes.iter().filter(|scene| !scene.material.transparent()) {
                 scene.encode_meshes(&mut pass, seconds, particles);
             }
             if !particles {
-                for scene in scenes
-                    .iter()
-                    .filter(|scene| scene.material.transparent_location())
-                {
+                for scene in scenes.iter().filter(|scene| scene.material.transparent()) {
                     scene.encode_meshes(&mut pass, seconds, false);
                 }
             }
@@ -2453,7 +2501,8 @@ impl ModelScene {
                     self.uv_offset,
                 ).native_normals(self.model_root.is_some())
                     .baked_lighting(mesh.lighting)
-                    .environment_reflection(mesh.environment_reflection),
+                    .environment_reflection(mesh.environment_reflection)
+                    .character_opacity(self.character_opacity),
             ));
         }
         gpu.queue

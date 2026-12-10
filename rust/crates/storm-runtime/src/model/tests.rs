@@ -2783,6 +2783,80 @@ fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> 
 }
 
 #[test]
+fn a_nearby_camera_fades_the_character_and_equipment_together() -> Result<()> {
+    let files = player_fixture()?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, camera;
+        #event_handler("near", "Near");
+        #event_handler("edge", "Edge");
+        #event_handler("far", "Far");
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "lssll", 30100, "locators", "", 10, 0);
+            SendMessage(loc, "l", 30130);
+            CreateEntity(&player, "Player");
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lss", 30212, "RLD", "Entry");
+            SendMessage(player, "llsfll", 30360, 0, "saber", 0.1, 0, 0);
+            CreateEntity(&camera, "LocationCamera");
+            SendMessage(camera, "li", 30500, player);
+            Far();
+        }
+        void Near() {
+            SendMessage(player, "lslss", 30373, "TieItem", 1, "saber", "CAMERA");
+            SendMessage(camera, "lffflfff", -4, 1.1, 6.0, -2.1, 1, 1.0, 5.0, -2.0);
+        }
+        void Edge() {
+            SendMessage(camera, "lffflfff", -4, 1.5, 6.0, -2.0, 1, 1.0, 5.0, -2.0);
+        }
+        void Far() {
+            SendMessage(camera, "lffflfff", -4, 2.2, 6.0, -3.2, 1, 1.0, 5.0, -2.0);
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    let check = |count: usize, opacity: f32| -> Result<()> {
+        let draws = models.draws()?;
+        assert_eq!(draws.len(), count);
+        assert_eq!(draws[0].part, DrawPart::Character);
+        for draw in &draws[1..] {
+            assert_eq!(draw.part, DrawPart::CharacterItem);
+        }
+        for draw in draws {
+            assert!(
+                (draw.opacity - opacity).abs() < 1e-5,
+                "opacity {}",
+                draw.opacity
+            );
+        }
+        Ok(())
+    };
+    engine.frame(0)?;
+    check(2, 1.0)?;
+    let mut event = Message::new("", vec![])?;
+    engine.emit_event("near", &mut event)?;
+    engine.frame(100)?;
+    check(3, 0.7)?;
+    engine.frame(400)?;
+    check(3, 0.1)?;
+    engine.emit_event("edge", &mut event)?;
+    engine.frame(100)?;
+    check(3, 0.4)?;
+    engine.emit_event("far", &mut event)?;
+    engine.frame(250)?;
+    check(3, 1.0)?;
+    Ok(())
+}
+
+#[test]
 fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> Result<()> {
     let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;

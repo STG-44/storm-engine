@@ -168,6 +168,7 @@ impl Characters {
                     model: None,
                     rings: EntityId::INVALID,
                     equipment: Equipment::default(),
+                    camera_opacity: 1.0,
                     pose: Pose::default(),
                     published: false,
                     angles: Vec::new(),
@@ -307,6 +308,29 @@ impl Characters {
             actor.check_detectors(elapsed, &mut result.events)?;
         }
         Ok(result)
+    }
+
+    pub(crate) fn update_camera_opacity(
+        &self,
+        location: EntityId,
+        camera: Option<[f32; 3]>,
+        delta: u32,
+        entities: &EntityManager,
+    ) -> Result<()> {
+        let rooms = self.0.rooms.borrow();
+        let Some(room) = rooms.get(&location.raw()) else {
+            return Ok(());
+        };
+        for (id, actor) in room.actors() {
+            if entities.is_valid(id)
+                && let Some(actor) = actor.upgrade()
+            {
+                actor
+                    .try_borrow_mut()?
+                    .update_camera_opacity(camera, delta)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn has_message_callback(&self, actor: EntityId) -> bool {
@@ -675,6 +699,7 @@ struct Actor {
     model: Option<Playback>,
     rings: EntityId,
     equipment: Equipment,
+    camera_opacity: f32,
     pose: Pose,
     published: bool,
     angles: Vec<f32>,
@@ -1082,6 +1107,7 @@ impl Actor {
         };
         let install = (|| -> Result<()> {
             models.set_asset(id, asset, Some(path))?;
+            models.set_character_opacity(id, self.camera_opacity)?;
             if let Some(lights) = self
                 .navigation
                 .as_ref()
@@ -1330,13 +1356,29 @@ impl Actor {
         Ok(0)
     }
 
+    fn update_camera_opacity(&mut self, camera: Option<[f32; 3]>, delta: u32) -> Result<()> {
+        let (Some(model), Some(models)) = (&self.model, &self.models) else {
+            return Ok(());
+        };
+        if !self.published {
+            return Ok(());
+        }
+        let [x, _, z] = self.pose.position;
+        let near = camera.is_some_and(|[cx, _, cz]| (x - cx).powi(2) + (z - cz).powi(2) < 0.25);
+        // Character::Move fades over horizontal distance only, down to 10%.
+        let change = delta as f32 * 0.001 * if near { -3.0 } else { 3.0 };
+        self.camera_opacity = (self.camera_opacity + change).clamp(0.1, 1.0);
+        models.set_character_opacity(model.id, self.camera_opacity)
+    }
+
     fn realize(&self) -> Result<()> {
         if self.published
             && !self.fight_unarmed
             && let (Some(model), Some(models)) = (&self.model, &self.models)
             && models.visible_to_camera(model.id)
         {
-            self.equipment.realize(models, model, self.render_pose())?;
+            self.equipment
+                .realize(models, model, self.render_pose(), self.camera_opacity)?;
         }
         Ok(())
     }

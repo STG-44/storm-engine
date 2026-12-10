@@ -53,6 +53,7 @@ pub struct Draw {
     pub instances: Option<Rc<[ModelInstance]>>,
     /// Absolute frame in the original character's AN data.
     pub character_frame: Option<f32>,
+    pub opacity: f32,
     pub ambient_light: Option<[u8; 3]>,
     pub point_lights: Option<Rc<[storm_render::model::PointLight]>>,
     pub rig: Option<Arc<NativeRigFrame>>,
@@ -65,6 +66,7 @@ struct State {
     source: Option<PathBuf>,
     matrix: [f32; 16],
     character_frame: Option<f32>,
+    opacity: f32,
     location_lights: Option<crate::location::lights::LocationLights>,
     revision: u64,
 }
@@ -77,6 +79,7 @@ impl Default for State {
             source: None,
             matrix: IDENTITY,
             character_frame: None,
+            opacity: 1.0,
             location_lights: None,
             revision: 0,
         }
@@ -175,6 +178,7 @@ impl Models {
             uv_offset: state.uv_offset,
             instances: None,
             character_frame: state.character_frame,
+            opacity: state.opacity,
             ambient_light: self.0.ambient_light.get(),
             point_lights: state.location_lights.as_ref().map(|lights| lights.points()),
             rig: None,
@@ -337,6 +341,21 @@ impl Models {
             ModelAsset::load_animated_geometry(&path, self.0.game.root(), prefix, &paths, skeleton)
                 .with_context(|| format!("load animated model {name}"))?;
         Ok((path, Rc::new(asset)))
+    }
+
+    pub(crate) fn set_character_opacity(&self, id: EntityId, opacity: f32) -> Result<()> {
+        let registry = self
+            .0
+            .models
+            .try_borrow()
+            .context("reentrant model registry")?;
+        registry
+            .get(&id.raw())
+            .context("missing model owner")?
+            .try_borrow_mut()
+            .context("reentrant model state")?
+            .opacity = opacity;
+        Ok(())
     }
 
     pub(crate) fn set_character_frame(&self, id: EntityId, frame: f32) -> Result<()> {

@@ -114,6 +114,7 @@ impl Equipment {
         models: &Models,
         playback: &Playback,
         pose: super::Pose,
+        opacity: f32,
     ) -> Result<()> {
         if self.models.iter().all(Option::is_none) && self.tied.iter().all(Option::is_none) {
             return Ok(());
@@ -143,6 +144,7 @@ impl Equipment {
             {
                 draw.matrix = matrix;
                 draw.part = DrawPart::CharacterItem;
+                draw.opacity = opacity;
                 models.queue_draw(draw)?;
             }
         }

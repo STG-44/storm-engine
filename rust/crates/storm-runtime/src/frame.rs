@@ -700,6 +700,22 @@ impl Engine {
             sound.set_camera(position, angles);
         }
         let camera_position = camera_pose.map(|(position, _)| position);
+        if let (Some(characters), Some(location)) = (
+            &self.host.characters,
+            self.host.entities.first_id("location"),
+        ) && !self
+            .host
+            .location_navigation
+            .as_ref()
+            .is_some_and(|nav| nav.paused(location))
+        {
+            characters.update_camera_opacity(
+                location,
+                camera_position,
+                delta_ms.min(500),
+                &self.host.entities,
+            )?;
+        }
         if let Some(effects) = &self.host.location_effects {
             effects.set_camera(camera_position.unwrap_or_default());
         }

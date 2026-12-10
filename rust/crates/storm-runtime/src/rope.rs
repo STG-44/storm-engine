@@ -296,6 +296,7 @@ impl Entity for Actor {
                             uv_offset: [0.0; 4],
                             instances: None,
                             character_frame: None,
+                            opacity: 1.0,
                             part: DrawPart::Ropes,
                             ..draw
                         })?;

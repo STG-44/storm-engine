@@ -12,7 +12,7 @@ struct Camera {
     point_lights: array<PointLight, 7>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Object { matrix:mat4x4<f32>, damage:vec3<u32>, ambient:u32, uv_offset:vec4<f32>, }
+struct Object { matrix:mat4x4<f32>, damage:vec3<u32>, ambient:u32, uv_offset:vec4<f32>, appearance:vec4<f32>, }
 @group(0) @binding(1) var<uniform> object: Object;
 const ENVIRONMENT_REFLECTION: u32 = 8u;
 @group(1) @binding(0) var surface: texture_2d<f32>;
@@ -191,10 +191,19 @@ fn model_color(input: Output, base: vec3<f32>) -> vec3<f32> {
     return vec4(color, 1.0);
 }
 
+fn animation_diffuse(input: Output, base: vec3<f32>) -> vec3<f32> {
+    let diffuse = saturate(lit_model_color(input, vec3f(1.0)));
+    return saturate(2.0 * base * diffuse);
+}
+
+@fragment fn character_animation_fragment(input: Output) -> @location(0) vec4<f32> {
+    let base = textureSample(surface, surface_sampler, input.uv);
+    return vec4(decode_srgb(animation_diffuse(input, base.rgb)), object.appearance.x);
+}
+
 @fragment fn character_item_fragment(input: Output) -> @location(0) vec4<f32> {
     let texel = textureSample(surface, surface_sampler, input.uv);
-    let diffuse = saturate(lit_model_color(input, vec3f(1.0)));
-    var rgb = saturate(2.0 * texel.rgb * diffuse);
+    var rgb = animation_diffuse(input, texel.rgb);
     if (object.damage.z & ENVIRONMENT_REFLECTION) != 0u {
         let environment = textureSample(environment_map, surface_sampler, input.reflection_direction);
         rgb = mix(rgb, environment.rgb, texel.a);
