@@ -120,14 +120,18 @@ impl Geometry {
 
     /// Bind-pose matrix and first bone used by the native BLADE attachment.
     pub fn attachment(&self, name: &str) -> Option<([f32; 16], usize)> {
-        let index = self
-            .labels
+        let (_, matrix, bone) = self
+            .attachment_labels()
+            .find(|(label, _, _)| label.eq_ignore_ascii_case(name))?;
+        Some((matrix, usize::try_from(bone).ok()?))
+    }
+
+    /// Label names, bind-pose matrices and signed bone indices in file order.
+    pub fn attachment_labels(&self) -> impl Iterator<Item = (&str, [f32; 16], i32)> {
+        self.labels
             .iter()
-            .position(|label| label.name.eq_ignore_ascii_case(name))?;
-        Some((
-            self.labels[index].matrix,
-            usize::try_from(*self.label_bones.get(index)?).ok()?,
-        ))
+            .zip(&self.label_bones)
+            .map(|(label, &bone)| (label.name.as_str(), label.matrix, bone))
     }
 
     pub fn read(bytes: &[u8]) -> Result<Self, FormatError> {

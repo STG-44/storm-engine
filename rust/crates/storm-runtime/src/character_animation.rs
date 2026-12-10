@@ -79,9 +79,42 @@ pub(crate) enum ActionCue {
     Swim,
     Alias(String),
     Body,
+    Item(ItemAction, i32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ItemAction {
+    Set,
+    Reset,
+}
+
+impl ItemAction {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Reset => "reset",
+        }
+    }
+
+    fn parse(event: &str) -> Option<(Self, i32)> {
+        let suffix = event.strip_prefix("itemaction_")?;
+        let action = [Self::Set, Self::Reset].into_iter().find(|action| {
+            let name = action.name();
+            suffix
+                .get(..name.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
+        })?;
+        let tail = &suffix[action.name().len()..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        Some((action, tail[..digits].parse().unwrap_or(-1)))
+    }
 }
 
 impl CharacterAction {
+    pub(crate) fn same_playback(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.cues, &other.cues)
+    }
+
     pub(crate) fn cues(
         &self,
         previous: Option<f32>,
@@ -124,6 +157,8 @@ impl CharacterAnimation {
                         ActionCue::Swim
                     } else if name.eq_ignore_ascii_case("Death sound") {
                         ActionCue::Body
+                    } else if let Some((action, index)) = ItemAction::parse(name) {
+                        ActionCue::Item(action, index)
                     } else {
                         let alias = name
                             .strip_prefix("SndAlliace_")

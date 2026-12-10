@@ -5,6 +5,7 @@ use storm_core::{EntityId, EntityManager, EntityMessage};
 use storm_formats::geometry::Geometry;
 
 pub(super) const GUN: usize = 2;
+const MAX_TIED_ITEMS: usize = 10;
 const MOUNTS: [[&str; 2]; 3] = [
     ["Saber_belt", "Saber_hand"],
     ["sabergun_belt", "sabergun_hand"],
@@ -19,8 +20,16 @@ pub(super) fn weapon_sockets(geometry: &Geometry) -> [[Option<Socket>; 2]; 3] {
 #[derive(Default)]
 pub(super) struct Equipment {
     models: [Option<EntityId>; 3],
+    tied: [Option<TiedItem>; MAX_TIED_ITEMS],
     sabers_in_hand: bool,
     gun_in_hand: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TiedItem {
+    index: i32,
+    model: EntityId,
+    socket: Option<Socket>,
 }
 
 impl Equipment {
@@ -37,23 +46,48 @@ impl Equipment {
         if let Some(old) = item.take() {
             context.manager.erase(old);
         }
-        if name.is_empty() {
-            return Ok(true);
-        }
-        let (path, asset) = match models.load_geometry(&format!("Ammo/{name}"), "ammo/") {
-            Ok(model) => model,
-            Err(error) => {
-                eprintln!("Character equipment {name}: {error:#}");
-                return Ok(true);
-            }
-        };
-        let id = context.manager.create("MODELR", context.store, None)?;
-        if let Err(error) = models.set_asset(id, asset, Some(path)) {
-            context.manager.erase(id);
-            return Err(error);
-        }
-        *item = Some(id);
+        *item = load_item_model(models, context, name)?;
         Ok(true)
+    }
+
+    pub(super) fn tie(
+        &mut self,
+        models: &Models,
+        context: &mut EntityMessage<'_>,
+        index: i32,
+        name: &str,
+        socket: Option<Socket>,
+    ) -> Result<()> {
+        if index < 0 || self.tied.iter().flatten().any(|item| item.index == index) {
+            return Ok(());
+        }
+        if let Some(slot) = self.tied.iter_mut().find(|slot| slot.is_none())
+            && let Some(model) = load_item_model(models, context, name)?
+        {
+            *slot = Some(TiedItem {
+                index,
+                model,
+                socket,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn untie(&mut self, entities: &mut EntityManager, index: i32) {
+        if let Some(item) = self
+            .tied
+            .iter_mut()
+            .find(|slot| slot.is_some_and(|item| item.index == index))
+            .and_then(Option::take)
+        {
+            entities.erase(item.model);
+        }
+    }
+
+    pub(super) fn clear_tied(&mut self, entities: &mut EntityManager) {
+        for item in self.tied.iter_mut().filter_map(Option::take) {
+            entities.erase(item.model);
+        }
     }
 
     pub(super) fn saber_equipped(&self) -> bool {
@@ -72,6 +106,7 @@ impl Equipment {
         for id in self.models.iter_mut().filter_map(Option::take) {
             entities.erase(id);
         }
+        self.clear_tied(entities);
     }
 
     pub(super) fn realize(
@@ -80,23 +115,29 @@ impl Equipment {
         playback: &Playback,
         pose: super::Pose,
     ) -> Result<()> {
-        if self.models.iter().all(Option::is_none) {
+        if self.models.iter().all(Option::is_none) && self.tied.iter().all(Option::is_none) {
             return Ok(());
         }
-        let sockets: [Option<Socket>; 3] = std::array::from_fn(|slot| {
-            let drawn = usize::from(if slot == GUN {
-                self.gun_in_hand
-            } else {
-                self.sabers_in_hand
+        let attachments: [(Option<EntityId>, Option<Socket>); MOUNTS.len() + MAX_TIED_ITEMS] =
+            std::array::from_fn(|slot| {
+                if let Some(id) = self.models.get(slot).copied() {
+                    let drawn = usize::from(if slot == GUN {
+                        self.gun_in_hand
+                    } else {
+                        self.sabers_in_hand
+                    });
+                    (id, id.and(playback.sockets[slot][drawn]))
+                } else {
+                    self.tied[slot - MOUNTS.len()]
+                        .map_or((None, None), |item| (Some(item.model), item.socket))
+                }
             });
-            self.models[slot].and(playback.sockets[slot][drawn])
-        });
         let matrices = playback.source.skinning().attachment_matrices(
             playback.frame(),
             pose_matrix(pose),
-            sockets,
+            attachments.map(|(_, socket)| socket),
         );
-        for (id, matrix) in self.models.into_iter().zip(matrices) {
+        for ((id, _), matrix) in attachments.into_iter().zip(matrices) {
             if let (Some(id), Some(matrix)) = (id, matrix)
                 && let Some(mut draw) = models.loaded(id)?
             {
@@ -107,4 +148,27 @@ impl Equipment {
         }
         Ok(())
     }
+}
+
+fn load_item_model(
+    models: &Models,
+    context: &mut EntityMessage<'_>,
+    name: &str,
+) -> Result<Option<EntityId>> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let (path, asset) = match models.load_geometry(&format!("Ammo/{name}"), "ammo/") {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("Character equipment {name}: {error:#}");
+            return Ok(None);
+        }
+    };
+    let id = context.manager.create("MODELR", context.store, None)?;
+    if let Err(error) = models.set_asset(id, asset, Some(path)) {
+        context.manager.erase(id);
+        return Err(error);
+    }
+    Ok(Some(id))
 }

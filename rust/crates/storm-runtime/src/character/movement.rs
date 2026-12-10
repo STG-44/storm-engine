@@ -388,6 +388,7 @@ impl Motor {
                 && model.seconds * model.source.skeleton.fps * action.speed >= action.span()
             {
                 model.seconds = 0.0;
+                model.last_action = None;
             }
             return;
         }

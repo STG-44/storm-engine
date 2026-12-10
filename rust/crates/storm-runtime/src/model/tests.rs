@@ -2625,6 +2625,140 @@ fn scripted_character_animation_dispatches_body_and_end_callbacks() -> Result<()
 }
 
 #[test]
+fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> Result<()> {
+    let files = player_fixture()?;
+    let resource = files.0.join("RESOURCE");
+    let hand_items = resource.join("MODELS/Ammo/HandsItems");
+    std::fs::create_dir_all(&hand_items)?;
+    std::fs::copy(
+        resource.join("MODELS/Ammo/saber.gm"),
+        hand_items.join("Cup.gm"),
+    )?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        resource.join("animation/hero.ani"),
+        r#"animation=hero.an
+        [idle_1]
+        start_time=0
+        end_time=2
+        [drink]
+        start_time=0
+        end_time=3
+        event="itemaction_set", 0, normal
+        event="itemaction_set1", 1, normal
+        event="itemaction_SET1", 50%, normal
+        event="itemaction_Reset1extra", 2, normal
+        [carry]
+        start_time=0
+        end_time=3
+        loop=true
+        event="itemaction_set2", 0, normal
+        "#,
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player;
+        #event_handler("drink", "Drink");
+        #event_handler("carry", "Carry");
+        #event_handler("interrupt", "Interrupt");
+        #event_handler("delete_actor", "DeleteActor");
+        void Main() {
+            SetEventHandler("Location_CharacterItemAction", "ItemAction", 0);
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "lssll", 30100, "locators", "", 10, 0);
+            SendMessage(loc, "l", 30130);
+            player.index = 19;
+            CreateEntity(&player, "Player");
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lss", 30212, "RLD", "Entry");
+        }
+        void Drink() { SendMessage(player, "ls", 30350, "drink"); }
+        void Carry() { SendMessage(player, "ls", 30350, "carry"); }
+        void Interrupt() { SendMessage(player, "ls", 30350, ""); }
+        void DeleteActor() { DeleteClass(&player); }
+        void ItemAction() {
+            aref actor = GetEventData();
+            string action = GetEventData();
+            int index = GetEventData();
+            if (actor.index != 19) return;
+            Trace(action + ":" + index);
+            if (index < 0) return;
+            if (action == "set") SendMessage(actor, "lslss", 30373, "TieItem", index,
+                                             "HandsItems\cup", "cAmErA");
+            if (action == "reset") SendMessage(actor, "lsl", 30373, "UntieItem", index);
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = Rc::clone(&trace);
+    host.set_trace_sink(move |message| {
+        log.borrow_mut().push(message.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let actor_model = models.draws()?[0].entity;
+    let item = || -> Result<Option<Draw>> {
+        let items = models
+            .draws()?
+            .into_iter()
+            .filter(|draw| draw.entity != actor_model)
+            .collect::<Vec<_>>();
+        assert!(items.len() <= 1, "the same item index was drawn twice");
+        Ok(items.into_iter().next())
+    };
+    let mut event = Message::new("", vec![])?;
+    engine.emit_event("drink", &mut event)?;
+    engine.frame(50)?;
+    assert!(item()?.is_none());
+    assert_eq!(trace.borrow().as_slice(), ["set:-1"]);
+    engine.frame(60)?;
+    let cup = item()?.context("cup at the first item marker")?;
+    assert_eq!(cup.part, DrawPart::Character);
+    assert!((cup.matrix[12] - 0.67).abs() < 1e-5);
+    assert!((cup.matrix[13] - 5.65).abs() < 1e-5);
+    assert_eq!(cup.matrix[14], -2.0);
+    engine.frame(50)?;
+    let moved_cup = item()?.context("cup at the second item marker")?;
+    assert_eq!(moved_cup.entity, cup.entity);
+    assert!(moved_cup.matrix[12] < cup.matrix[12] - 0.1);
+    engine.frame(50)?;
+    assert!(item()?.is_none());
+    assert!(!engine.host.entities.is_valid(cup.entity));
+    assert_eq!(
+        trace.borrow().as_slice(),
+        ["set:-1", "set:1", "set:1", "reset:1"]
+    );
+
+    engine.emit_event("carry", &mut event)?;
+    engine.frame(50)?;
+    let carried = item()?.context("cup in the looping carry action")?.entity;
+    engine.frame(300)?;
+    assert_eq!(item()?.unwrap().entity, carried);
+    engine.emit_event("interrupt", &mut event)?;
+    engine.frame(0)?;
+    assert!(item()?.is_none());
+    assert!(!engine.host.entities.is_valid(carried));
+
+    engine.emit_event("carry", &mut event)?;
+    engine.frame(50)?;
+    let carried = item()?.unwrap().entity;
+    engine.emit_event("delete_actor", &mut event)?;
+    engine.frame(0)?;
+    assert!(!engine.host.entities.is_valid(carried));
+    assert!(models.draws()?.iter().all(|draw| draw.entity != carried));
+    engine.frame(0)?;
+    assert!(models.draws()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> Result<()> {
     let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;

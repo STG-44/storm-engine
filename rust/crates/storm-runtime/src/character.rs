@@ -9,7 +9,9 @@ mod swimming;
 
 use crate::{
     GameDirectory, NativeHost,
-    character_animation::{ActionCue, CharacterAction, CharacterAnimation, CharacterAnimations},
+    character_animation::{
+        ActionCue, CharacterAction, CharacterAnimation, CharacterAnimations, ItemAction,
+    },
     controls::Controls,
     location::{LocationCollisions, LocationNavigation},
     model::{IDENTITY, Models},
@@ -243,7 +245,7 @@ impl Characters {
         location: EntityId,
         patch: Option<&Rc<LocationPatch>>,
         delta: u32,
-        manager: &EntityManager,
+        manager: &mut EntityManager,
         sea: Option<&Surface>,
         swimming_enabled: bool,
     ) -> Result<CharacterStep> {
@@ -293,6 +295,14 @@ impl Characters {
                 &mut result.effects,
             )? {
                 result.events.push(notice.with_actor(id)?);
+            }
+            // Native SetAction removes props before the next clip's cues run.
+            if actor
+                .model
+                .as_mut()
+                .is_some_and(Playback::take_action_change)
+            {
+                actor.equipment.clear_tied(manager);
             }
             actor.check_detectors(elapsed, &mut result.events)?;
         }
@@ -490,7 +500,9 @@ struct Playback {
     selected: Option<CharacterAction>,
     stance: Option<StanceTransition>,
     jump: Option<JumpPlayback>,
+    last_action: Option<CharacterAction>,
     sockets: [[Option<Socket>; 2]; 3],
+    item_sockets: Vec<(String, Option<Socket>)>,
     head: Option<Socket>,
     seconds: f32,
 }
@@ -502,6 +514,31 @@ impl Playback {
             .or(self.travel.as_ref())
             .map(|clip| (clip, clip.animation.repeat))
             .or_else(|| self.idle.as_ref().map(|clip| (clip, true)))
+    }
+
+    fn take_action_change(&mut self) -> bool {
+        let active = self
+            .stance
+            .as_ref()
+            .map(|stance| &stance.playback.clip)
+            .or_else(|| self.jump.as_ref().map(|jump| &jump.playback.clip))
+            .or_else(|| self.regular_action().map(|(clip, _)| clip));
+        let changed = active.is_some_and(|clip| {
+            self.last_action
+                .as_ref()
+                .is_none_or(|last| !last.same_playback(clip))
+        });
+        if changed || active.is_none() {
+            self.last_action = active.cloned();
+        }
+        changed
+    }
+
+    fn item_socket(&self, name: &str) -> Option<Socket> {
+        self.item_sockets
+            .iter()
+            .find(|(label, _)| label.eq_ignore_ascii_case(name))
+            .and_then(|(_, socket)| *socket)
     }
 
     fn frame(&self) -> f32 {
@@ -713,9 +750,35 @@ pub(crate) struct CharacterStep {
 
 pub(crate) enum CharacterEffect {
     Sound(Cow<'static, str>, [f32; 3], Option<AnimationOrigin>),
-    AnimationEvent(AnimationOrigin, &'static str),
+    AnimationEvent(AnimationOrigin, AnimationEvent),
     Splash([f32; 3]),
     Ring(RingRequest),
+}
+
+pub(crate) enum AnimationEvent {
+    End,
+    Body,
+    Item(ItemAction, i32),
+}
+
+impl AnimationEvent {
+    pub(crate) fn message(self, actor: EntityId) -> Result<(&'static str, Message)> {
+        let actor = Value::Entity(actor);
+        let (name, format, values) = match self {
+            Self::End => ("Location_Character_EndAction", "i", vec![actor]),
+            Self::Body => ("Event_ChrSnd_Body", "i", vec![actor]),
+            Self::Item(action, index) => (
+                "Location_CharacterItemAction",
+                "isl",
+                vec![
+                    actor,
+                    Value::String(action.name().into()),
+                    Value::Long(index),
+                ],
+            ),
+        };
+        Ok((name, Message::new(format, values)?))
+    }
 }
 
 impl CharacterEffect {
@@ -762,7 +825,11 @@ impl AnimationCues<'_> {
                 ActionCue::Swim => Cow::Borrowed("swiming"),
                 ActionCue::Alias(alias) => Cow::Owned(alias.clone()),
                 ActionCue::Body => {
-                    self.event("Event_ChrSnd_Body");
+                    self.event(AnimationEvent::Body);
+                    continue;
+                }
+                ActionCue::Item(action, index) => {
+                    self.event(AnimationEvent::Item(*action, *index));
                     continue;
                 }
             };
@@ -770,10 +837,10 @@ impl AnimationCues<'_> {
         }
     }
 
-    fn event(&mut self, name: &'static str) {
+    fn event(&mut self, event: AnimationEvent) {
         if self.position.is_some() {
             self.effects
-                .push(CharacterEffect::AnimationEvent(self.origin.clone(), name));
+                .push(CharacterEffect::AnimationEvent(self.origin.clone(), event));
         }
     }
 
@@ -994,12 +1061,22 @@ impl Actor {
             id,
             source,
             animation_request: Rc::new(()),
+            last_action: idle.clone(),
             idle,
             travel: None,
             selected: None,
             stance: None,
             jump: None,
             sockets: weapon_sockets(&geometry),
+            item_sockets: geometry
+                .attachment_labels()
+                .map(|(name, matrix, bone)| {
+                    (
+                        name.to_owned(),
+                        usize::try_from(bone).ok().map(|bone| (matrix, bone)),
+                    )
+                })
+                .collect(),
             head: geometry.attachment("camera"),
             seconds: 0.0,
         };
@@ -1028,6 +1105,7 @@ impl Actor {
         self.motor.configure(&mut model, context.store, actions);
         if let Some(old) = self.model.replace(model) {
             context.manager.erase(old.id);
+            self.equipment.clear_tied(context.manager);
             self.jump = None;
         }
         context.manager.erase(self.rings);
@@ -1604,7 +1682,7 @@ impl Actor {
                 let previous = model.seconds * fps * speed;
                 let next = (model.seconds + elapsed) * fps * speed;
                 if model.selected.is_some() && clip.animation.crossed_end(previous, next) {
-                    cues.event("Location_Character_EndAction");
+                    cues.event(AnimationEvent::End);
                 }
                 cues.check(
                     clip,
@@ -1944,6 +2022,26 @@ impl Actor {
                 "gunbelt" => {
                     self.equipment.draw_gun(message.long()? == 0);
                     false
+                }
+                "tieitem" => {
+                    let index = message.long()?;
+                    let name = message.string()?.to_owned();
+                    let locator = message.string()?;
+                    let (Some(models), Some(playback)) = (&self.models, &self.model) else {
+                        return Ok(0);
+                    };
+                    self.equipment.tie(
+                        models,
+                        context,
+                        index,
+                        &name,
+                        playback.item_socket(locator),
+                    )?;
+                    true
+                }
+                "untieitem" => {
+                    self.equipment.untie(context.manager, message.long()?);
+                    true
                 }
                 "issetbalde" => self.equipment.saber_equipped(),
                 "isactive" => self.published,

@@ -432,7 +432,7 @@ impl Engine {
                 location,
                 patch.as_ref(),
                 step,
-                &self.host.entities,
+                &mut self.host.entities,
                 sea.as_ref(),
                 can_swim,
             )?;
@@ -462,9 +462,8 @@ impl Engine {
                             crate::sound::character_sound_message(&name, position)?,
                         )
                     }
-                    CharacterEffect::AnimationEvent(origin, name) => {
-                        let mut message =
-                            Message::new("i", vec![MessageValue::Entity(origin.actor)])?;
+                    CharacterEffect::AnimationEvent(origin, event) => {
+                        let (name, mut message) = event.message(origin.actor)?;
                         self.runtime
                             .emit(name, &mut message, &mut self.host, self.limits)?;
                         continue;
