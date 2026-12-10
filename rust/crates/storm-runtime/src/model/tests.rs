@@ -2524,6 +2524,107 @@ fn animated_fight_mode_checks_script_permission_and_transfers_the_saber() -> Res
 }
 
 #[test]
+fn scripted_character_animation_dispatches_body_and_end_callbacks() -> Result<()> {
+    let files = player_fixture()?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("RESOURCE/animation/hero.ani"),
+        r#"animation=hero.an
+        [idle_1]
+        start_time=0
+        end_time=2
+        [fall]
+        start_time=0
+        end_time=3
+        event="dEaTh SoUnD", 1, normal
+        [cycle]
+        loop=true
+        type=reverse
+        start_time=0
+        end_time=3
+        event="Death sound", 3, reverse
+        "#,
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player;
+        bool stop_on_end;
+        #event_handler("fall", "Fall");
+        #event_handler("cycle", "Cycle");
+        #event_handler("finish_cycle", "FinishCycle");
+        void Main() {
+            SetEventHandler("Event_ChrSnd_Body", "Body", 0);
+            SetEventHandler("Location_Character_EndAction", "End", 0);
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "lssll", 30100, "locators", "", 10, 0);
+            SendMessage(loc, "l", 30130);
+            player.index = 19;
+            CreateEntity(&player, "Player");
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lss", 30212, "RLD", "Entry");
+        }
+        void Fall() { SendMessage(player, "ls", 30350, "fall"); }
+        void Cycle() { SendMessage(player, "ls", 30350, "cycle"); }
+        void FinishCycle() { stop_on_end = true; }
+        void Body() {
+            aref actor = GetEventData();
+            if(actor.index == 19) Trace("body");
+        }
+        void End() {
+            aref actor = GetEventData();
+            if(actor.index == 19) Trace("end");
+            if(stop_on_end) SendMessage(actor, "ls", 30350, "");
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = Rc::clone(&trace);
+    host.set_trace_sink(move |message| {
+        log.borrow_mut().push(message.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models)?;
+    let mut event = Message::new("", vec![])?;
+    engine.frame(0)?;
+    let actor = engine.host.entities.first_id("Player").unwrap();
+    assert!(
+        engine
+            .host
+            .characters
+            .as_ref()
+            .unwrap()
+            .view(actor)
+            .is_some()
+    );
+    engine.emit_event("fall", &mut event)?;
+    engine.frame(50)?;
+    assert!(trace.borrow().is_empty());
+    engine.frame(60)?;
+    assert_eq!(trace.borrow().as_slice(), ["body"]);
+    engine.frame(200)?;
+    engine.frame(500)?;
+    assert_eq!(trace.borrow().as_slice(), ["body", "end"]);
+
+    trace.borrow_mut().clear();
+    engine.emit_event("cycle", &mut event)?;
+    engine.frame(50)?;
+    assert_eq!(trace.borrow().as_slice(), ["body"]);
+    engine.frame(260)?;
+    assert_eq!(trace.borrow().as_slice(), ["body", "end", "body"]);
+    engine.emit_event("finish_cycle", &mut event)?;
+    engine.frame(300)?;
+    engine.frame(500)?;
+    assert_eq!(trace.borrow().as_slice(), ["body", "end", "body", "end"]);
+    Ok(())
+}
+
+#[test]
 fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> Result<()> {
     let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;

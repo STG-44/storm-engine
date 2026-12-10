@@ -55,27 +55,39 @@ impl Action {
     pub(crate) fn span(self) -> f32 {
         (self.clip.last - self.clip.first) as f32
     }
+
+    pub(crate) fn crossed_end(self, previous: f32, next: f32) -> bool {
+        let span = self.span();
+        span > 0.0
+            && next >= span
+            && if self.repeat {
+                previous.div_euclid(span) != next.div_euclid(span)
+            } else {
+                previous < span
+            }
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct CharacterAction {
     pub(crate) animation: Action,
-    sounds: Rc<[(f32, ActionSound)]>,
+    cues: Rc<[(f32, ActionCue)]>,
 }
 
-pub(crate) enum ActionSound {
+pub(crate) enum ActionCue {
     Step,
     Swim,
     Alias(String),
+    Body,
 }
 
 impl CharacterAction {
-    pub(crate) fn sound_cues(
+    pub(crate) fn cues(
         &self,
         previous: Option<f32>,
         next: f32,
         looped: bool,
-    ) -> impl Iterator<Item = &ActionSound> {
+    ) -> impl Iterator<Item = &ActionCue> {
         let span = self.animation.span();
         let (after, through) = if looped && span > 0.0 {
             // A native loop resets the event mask and checks the new cycle.
@@ -89,9 +101,9 @@ impl CharacterAction {
             // The native player stops before checking events at the end.
             (0.0, -1.0)
         };
-        self.sounds.iter().filter_map(move |(frame, sound)| {
-            (after < *frame && *frame <= through).then_some(sound)
-        })
+        self.cues
+            .iter()
+            .filter_map(move |(frame, cue)| (after < *frame && *frame <= through).then_some(cue))
     }
 }
 
@@ -102,24 +114,26 @@ impl CharacterAnimation {
 
     pub(crate) fn character_action(&self, name: &str, repeat: bool) -> Option<CharacterAction> {
         let animation = self.action_with_loop_default(name, repeat)?;
-        let sounds = self
+        let cues = self
             .action_events(name, animation)
             .filter_map(|(name, frame)| {
-                let sound =
+                let cue =
                     if name.eq_ignore_ascii_case("LStep") || name.eq_ignore_ascii_case("RStep") {
-                        ActionSound::Step
+                        ActionCue::Step
                     } else if name.eq_ignore_ascii_case("swim") {
-                        ActionSound::Swim
+                        ActionCue::Swim
+                    } else if name.eq_ignore_ascii_case("Death sound") {
+                        ActionCue::Body
                     } else {
                         let alias = name
                             .strip_prefix("SndAlliace_")
                             .filter(|alias| !alias.is_empty())?;
-                        ActionSound::Alias(alias.to_owned())
+                        ActionCue::Alias(alias.to_owned())
                     };
-                Some((frame, sound))
+                Some((frame, cue))
             })
             .collect();
-        Some(CharacterAction { animation, sounds })
+        Some(CharacterAction { animation, cues })
     }
 
     pub(crate) fn action_with_loop_default(&self, name: &str, repeat: bool) -> Option<Action> {

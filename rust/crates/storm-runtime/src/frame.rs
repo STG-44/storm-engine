@@ -443,8 +443,17 @@ impl Engine {
                 .and_then(|nav| nav.effects(location))
                 .unwrap_or(EntityId::INVALID);
             for effect in movement.effects {
+                if !self.host.entities.is_valid(location) {
+                    return Ok(());
+                }
+                if effect
+                    .animation_origin()
+                    .is_some_and(|origin| !origin.is_current(&self.host.entities))
+                {
+                    continue;
+                }
                 let (target, mut message) = match effect {
-                    CharacterEffect::Sound(name, position) => {
+                    CharacterEffect::Sound(name, position, _) => {
                         let Some(sound) = self.host.entities.first_id("Sound") else {
                             continue;
                         };
@@ -452,6 +461,13 @@ impl Engine {
                             sound,
                             crate::sound::character_sound_message(&name, position)?,
                         )
+                    }
+                    CharacterEffect::AnimationEvent(origin, name) => {
+                        let mut message =
+                            Message::new("i", vec![MessageValue::Entity(origin.actor)])?;
+                        self.runtime
+                            .emit(name, &mut message, &mut self.host, self.limits)?;
+                        continue;
                     }
                     CharacterEffect::Ring(ring) => (ring.owner, ring.message()?),
                     CharacterEffect::Splash([x, y, z]) => (
