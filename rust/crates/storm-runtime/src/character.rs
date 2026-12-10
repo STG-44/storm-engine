@@ -101,6 +101,7 @@ pub(crate) struct CharacterView {
     pub in_dialog: bool,
     pub armed: bool,
     pub active_seconds: f64,
+    departing: bool,
     head: Option<Socket>,
     animation: Rc<CharacterAnimation>,
     frame: f32,
@@ -169,6 +170,8 @@ impl Characters {
                     rings: EntityId::INVALID,
                     equipment: Equipment::default(),
                     camera_opacity: 1.0,
+                    location_opacity: 1.0,
+                    location_fade: None,
                     pose: Pose::default(),
                     published: false,
                     angles: Vec::new(),
@@ -266,26 +269,27 @@ impl Characters {
         let mut steps = Vec::with_capacity(actors.len());
         let mut result = CharacterStep::default();
         for (id, actor) in actors {
-            let (motion, notice) = {
+            let (motion, notice, departing) = {
                 let mut actor = actor.try_borrow_mut()?;
                 let (mut motion, notice) = actor.prepare_move(patch, controls, elapsed, manager);
                 actor.advance_jump(elapsed, swimming_sea, &mut result.effects)?;
                 if let Some(ring) = actor.advance_water(motion.as_mut(), elapsed, swimming_sea)? {
                     result.effects.push(CharacterEffect::Ring(ring));
                 }
-                (motion, notice)
+                (motion, notice, actor.departing())
             };
             if let Some(notice) = notice {
                 result.events.push(notice.with_actor(id)?);
             }
-            steps.push((id, actor, motion));
+            steps.push((id, actor, motion, departing));
         }
         supervisor::resolve_contacts(
             steps
                 .iter_mut()
-                .filter_map(|(_, _, motion)| motion.as_mut().map(|motion| &mut motion.body)),
+                .filter(|(_, _, _, departing)| !departing)
+                .filter_map(|(_, _, motion, _)| motion.as_mut().map(|motion| &mut motion.body)),
         );
-        for (id, actor, motion) in steps {
+        for (id, actor, motion, _) in steps {
             let mut actor = actor.try_borrow_mut()?;
             if let Some(notice) = actor.finish_move(
                 patch.map(Rc::as_ref),
@@ -306,8 +310,31 @@ impl Characters {
                 actor.equipment.clear_tied(manager);
             }
             actor.check_detectors(elapsed, &mut result.events)?;
+            if let Some(event) = actor.advance_location_fade(elapsed)? {
+                result.events.push(event);
+            }
         }
         Ok(result)
+    }
+
+    pub(crate) fn complete_location_fade(
+        &self,
+        location: EntityId,
+        id: EntityId,
+        fade: LocationFade,
+    ) -> Result<bool> {
+        let Some(actor) = self.location_actor(location, id) else {
+            return Ok(false);
+        };
+        let mut actor = actor.try_borrow_mut()?;
+        // A preceding script callback may have started a different transition.
+        if actor.location_fade != Some(fade) || actor.location_opacity != fade.target() {
+            return Ok(false);
+        }
+        if fade == LocationFade::Entering {
+            actor.location_fade = None;
+        }
+        Ok(true)
     }
 
     pub(crate) fn update_camera_opacity(
@@ -503,6 +530,7 @@ impl Characters {
         self.roster().iter().any(|(&id, view)| {
             if view.location != location
                 || id == ignore.raw()
+                || view.departing
                 || !manager.is_valid(EntityId::from_raw(id))
             {
                 return false;
@@ -700,6 +728,8 @@ struct Actor {
     rings: EntityId,
     equipment: Equipment,
     camera_opacity: f32,
+    location_opacity: f32,
+    location_fade: Option<LocationFade>,
     pose: Pose,
     published: bool,
     angles: Vec<f32>,
@@ -761,10 +791,33 @@ struct CharacterNotice {
     event: &'static str,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocationFade {
+    Entering,
+    Leaving,
+}
+
+impl LocationFade {
+    fn target(self) -> f32 {
+        match self {
+            Self::Entering => 1.0,
+            Self::Leaving => 0.0,
+        }
+    }
+
+    fn event(self) -> &'static str {
+        match self {
+            Self::Entering => "Location_CharacterEntryToLocation",
+            Self::Leaving => "Location_CharacterExitFromLocation",
+        }
+    }
+}
+
 pub(crate) struct CharacterEvent {
     pub(crate) actor: EntityId,
     pub(crate) name: &'static str,
     pub(crate) message: Message,
+    pub(crate) location_fade: Option<LocationFade>,
 }
 
 #[derive(Default)]
@@ -883,6 +936,7 @@ impl CharacterNotice {
         Ok(CharacterEvent {
             actor,
             name: self.event,
+            location_fade: None,
             message: Message::new(
                 "si",
                 vec![Value::String(self.task.into()), Value::Entity(actor)],
@@ -1039,6 +1093,7 @@ impl Actor {
                 in_dialog: self.in_dialog,
                 armed: self.fight_unarmed || self.equipment.saber_equipped(),
                 active_seconds: self.active_seconds,
+                departing: self.departing(),
                 head: model.head,
                 animation: model.source.clone(),
                 frame: model.frame(),
@@ -1107,7 +1162,7 @@ impl Actor {
         };
         let install = (|| -> Result<()> {
             models.set_asset(id, asset, Some(path))?;
-            models.set_character_opacity(id, self.camera_opacity)?;
+            models.set_character_opacity(id, self.opacity())?;
             if let Some(lights) = self
                 .navigation
                 .as_ref()
@@ -1356,10 +1411,45 @@ impl Actor {
         Ok(0)
     }
 
-    fn update_camera_opacity(&mut self, camera: Option<[f32; 3]>, delta: u32) -> Result<()> {
-        let (Some(model), Some(models)) = (&self.model, &self.models) else {
-            return Ok(());
+    fn departing(&self) -> bool {
+        self.location_fade == Some(LocationFade::Leaving)
+    }
+
+    fn opacity(&self) -> f32 {
+        self.camera_opacity * self.location_opacity
+    }
+
+    fn sync_model_opacity(&self) -> Result<()> {
+        if let (Some(model), Some(models)) = (&self.model, &self.models) {
+            models.set_character_opacity(model.id, self.opacity())?;
+        }
+        Ok(())
+    }
+
+    fn advance_location_fade(&mut self, elapsed: f32) -> Result<Option<CharacterEvent>> {
+        let Some(fade) = self.location_fade else {
+            return Ok(None);
         };
+        let target = fade.target();
+        let rate = if fade == LocationFade::Entering {
+            1.2
+        } else {
+            -1.2
+        };
+        self.location_opacity = (self.location_opacity + rate * elapsed).clamp(0.0, 1.0);
+        self.sync_model_opacity()?;
+        if self.location_opacity != target {
+            return Ok(None);
+        }
+        Ok(Some(CharacterEvent {
+            actor: self.id,
+            name: fade.event(),
+            message: Message::new("i", vec![Value::Entity(self.id)])?,
+            location_fade: Some(fade),
+        }))
+    }
+
+    fn update_camera_opacity(&mut self, camera: Option<[f32; 3]>, delta: u32) -> Result<()> {
         if !self.published {
             return Ok(());
         }
@@ -1368,17 +1458,19 @@ impl Actor {
         // Character::Move fades over horizontal distance only, down to 10%.
         let change = delta as f32 * 0.001 * if near { -3.0 } else { 3.0 };
         self.camera_opacity = (self.camera_opacity + change).clamp(0.1, 1.0);
-        models.set_character_opacity(model.id, self.camera_opacity)
+        self.sync_model_opacity()
     }
 
     fn realize(&self) -> Result<()> {
+        let opacity = self.opacity();
         if self.published
+            && opacity > 0.0
             && !self.fight_unarmed
             && let (Some(model), Some(models)) = (&self.model, &self.models)
             && models.visible_to_camera(model.id)
         {
             self.equipment
-                .realize(models, model, self.render_pose(), self.camera_opacity)?;
+                .realize(models, model, self.render_pose(), opacity)?;
         }
         Ok(())
     }
@@ -1761,6 +1853,7 @@ impl Actor {
                     actor: self.id,
                     name,
                     message,
+                    location_fade: None,
                 });
             }
         }
@@ -1833,19 +1926,18 @@ impl Actor {
             code @ (TELEPORT_LOCATOR | ENTRY) => {
                 let group = message.string()?.to_owned();
                 let name = message.string()?;
-                if code == ENTRY
-                    && let Some(model) = &self.model
-                {
-                    context.manager.add_to_layer(REALIZE, model.id, 20)?;
+                let placed = self.teleport_locator(context, &group, name)?;
+                if placed && code == ENTRY {
+                    self.location_opacity = 0.0;
+                    self.location_fade = Some(LocationFade::Entering);
+                    self.sync_model_opacity()?;
+                    self.publish_view();
                 }
-                self.teleport_locator(context, &group, name)?
+                placed
             }
             EXIT => {
-                if let Some(model) = &self.model {
-                    context.manager.remove_from_layer(REALIZE, model.id)?;
-                }
-                self.published = false;
-                self.characters.0.roster.borrow_mut().remove(&self.id.raw());
+                self.location_fade = Some(LocationFade::Leaving);
+                self.publish_view();
                 true
             }
             ADD_DETECTOR => {

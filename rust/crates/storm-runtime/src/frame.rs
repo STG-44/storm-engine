@@ -498,8 +498,18 @@ impl Engine {
                 if !self.host.entities.is_valid(event.actor) {
                     continue;
                 }
-                self.runtime
-                    .emit(event.name, &mut event.message, &mut self.host, self.limits)?;
+                if let Some(fade) = event.location_fade
+                    && !characters.complete_location_fade(location, event.actor, fade)?
+                {
+                    continue;
+                }
+                let callback =
+                    self.runtime
+                        .emit(event.name, &mut event.message, &mut self.host, self.limits);
+                if event.location_fade == Some(crate::character::LocationFade::Leaving) {
+                    self.host.entities.erase(event.actor);
+                }
+                callback?;
             }
             if step > 0
                 && self.host.entities.is_valid(location)

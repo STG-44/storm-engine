@@ -2783,6 +2783,147 @@ fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> 
 }
 
 #[test]
+fn character_entry_and_exit_fade_before_notifying_the_script() -> Result<()> {
+    let files = player_fixture()?;
+    std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, actor, camera;
+        #event_handler("arrive", "Arrive");
+        #event_handler("bad_locator", "BadLocator");
+        #event_handler("far", "Far");
+        #event_handler("leave", "Leave");
+        #event_handler("Location_CharacterEntryToLocation", "OnEntry");
+        #event_handler("Location_CharacterExitFromLocation", "OnExit");
+
+        void Main() {
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "lssll", 30100, "locators", "", 10, 0);
+            SendMessage(loc, "l", 30130);
+            actor.index = 19;
+            CreateEntity(&actor, "NPCharacter");
+            SendMessage(actor, "lss", 30200, "hero", "hero");
+            SendMessage(actor, "lss", 30212, "RLD", "Entry");
+            SendMessage(actor, "llsfll", 30360, 0, "saber", 0.1, 0, 0);
+            CreateEntity(&camera, "LocationCamera");
+            SendMessage(camera, "li", 30500, actor);
+            Far();
+        }
+
+        void Arrive() {
+            SendMessage(actor, "lss", 30330, "RLD", "Entry");
+            SendMessage(actor, "lslss", 30373, "TieItem", 1, "saber", "CAMERA");
+            SendMessage(camera, "lffflfff", -4, 1.1, 6.0, -2.1, 1, 1.0, 5.0, -2.0);
+        }
+
+        void BadLocator() {
+            if (!SendMessage(actor, "lss", 30330, "RLD", "Missing")) Trace("invalid entry");
+        }
+
+        void Far() {
+            SendMessage(camera, "lffflfff", -4, 2.2, 6.0, -3.2, 1, 1.0, 5.0, -2.0);
+        }
+
+        void Leave() {
+            SendMessage(actor, "l", 30331);
+        }
+
+        void OnEntry() {
+            aref entered = GetEventData();
+            if (entered.index == 19) Trace("entry complete");
+        }
+
+        void OnExit() {
+            aref leaving = GetEventData();
+            object body;
+            if (leaving.index == 19
+                && IsEntity(actor)
+                && SendMessage(leaving, "le", 30201, &body)
+                && IsEntity(body)) {
+                Trace("exit before removal");
+            }
+        }
+        "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = trace.clone();
+    host.set_trace_sink(move |message| {
+        sink.borrow_mut().push(message.into());
+        Ok(())
+    });
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    let check = |count: usize, opacity: f32| -> Result<()> {
+        let draws = models.draws()?;
+        assert_eq!(draws.len(), count);
+        for draw in draws {
+            assert!(
+                (draw.opacity - opacity).abs() < 1e-5,
+                "opacity {}",
+                draw.opacity
+            );
+        }
+        Ok(())
+    };
+
+    engine.frame(0)?;
+    let actor = engine
+        .host
+        .entities
+        .first_id("NPCharacter")
+        .context("actor")?;
+    check(2, 1.0)?;
+    let mut event = Message::new("", vec![])?;
+    engine.emit_event("arrive", &mut event)?;
+    engine.frame(0)?;
+    check(0, 0.0)?;
+    engine.frame(100)?;
+    check(3, 0.084)?;
+    let owned: Vec<_> = models.draws()?.iter().map(|draw| draw.entity).collect();
+
+    engine.emit_event("bad_locator", &mut event)?;
+    engine.emit_event("far", &mut event)?;
+    engine.frame(400)?;
+    check(3, 0.6)?;
+    engine.frame(333)?;
+    check(3, 0.9996)?;
+    assert_eq!(trace.borrow().as_slice(), ["invalid entry"]);
+    engine.frame(1)?;
+    check(3, 1.0)?;
+    assert_eq!(
+        trace.borrow().as_slice(),
+        ["invalid entry", "entry complete"]
+    );
+
+    engine.emit_event("leave", &mut event)?;
+    engine.frame(400)?;
+    check(3, 0.52)?;
+    engine.emit_event("leave", &mut event)?;
+    engine.frame(433)?;
+    check(3, 0.0004)?;
+    assert!(engine.host.entities.is_valid(actor));
+    assert_eq!(
+        trace.borrow().as_slice(),
+        ["invalid entry", "entry complete"]
+    );
+    engine.frame(1)?;
+    check(0, 0.0)?;
+    assert!(!engine.host.entities.is_valid(actor));
+    assert!(owned.iter().all(|&id| !engine.host.entities.is_valid(id)));
+    engine.frame(100)?;
+    assert_eq!(
+        trace.borrow().as_slice(),
+        ["invalid entry", "entry complete", "exit before removal"]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_nearby_camera_fades_the_character_and_equipment_together() -> Result<()> {
     let files = player_fixture()?;
     std::fs::write(files.0.join("engine.ini"), "run=main.c\n")?;

@@ -570,6 +570,7 @@ impl Entity for Actor {
         if stage == Stage::Realize
             && self.shared.visible_to_camera(self.id)
             && let Some(draw) = self.shared.loaded(self.id)?
+            && draw.opacity > 0.0
         {
             self.shared.queue_draw(draw)?;
         }
