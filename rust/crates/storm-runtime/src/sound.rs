@@ -1,18 +1,24 @@
-//! Native SOUND messages and desktop stereo playback.
+//! Native SOUND messages, listener tracking, and desktop playback.
 mod catalog;
+mod spatial;
 #[cfg(test)]
 mod tests;
 
 use crate::{GameDirectory, NativeHost, Section, Service, ServiceFrame, random::Random};
 use anyhow::{Context, Result, ensure};
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, mixer::Mixer};
+use glam::{EulerRot, Quat, Vec3};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source, mixer::Mixer};
+use spatial::{Emitter, Listener, SpatialVoice};
 use std::{cell::RefCell, fs::File, io::BufReader, rc::Rc};
 use storm_core::{Entity, EntityInit, EntityMessage, Message, ScriptScalar, Value};
 
 const REALIZE: u8 = 1;
+const SET_CAMERA_POSITION: i32 = 77001;
+const SET_CAMERA_ORIENTATION: i32 = 77002;
 const PLAY: i32 = 77003;
 const STOP: i32 = 77004;
 const RELEASE: i32 = 77005;
+const SET_3D_PARAM: i32 = 77007;
 const SET_VOLUME: i32 = 77008;
 const IS_PLAYING: i32 = 77009;
 const GET_POSITION: i32 = 77010;
@@ -29,25 +35,37 @@ const STREAMED_STEREO: i32 = 2;
 const PCM_STEREO: i32 = 4;
 const MAX_VOICES: usize = 150;
 
-pub(crate) fn play_character_sound(context: &mut EntityMessage<'_>, name: &str) -> Result<bool> {
+pub(crate) fn play_character_sound(
+    context: &mut EntityMessage<'_>,
+    name: &str,
+    position: [f32; 3],
+) -> Result<bool> {
     let Some(sound) = context.manager.first_id("Sound") else {
         return Ok(false);
     };
-    let mut message = character_sound_message(name)?;
+    let mut message = character_sound_message(name, position)?;
     Ok(context
         .manager
         .send_message_with_attributes(sound, &mut message, context.store)?
         != 0)
 }
 
-pub(crate) fn character_sound_message(name: &str) -> Result<Message> {
+pub(crate) fn character_sound_message(name: &str, position: [f32; 3]) -> Result<Message> {
     Message::new(
-        "lsl",
-        vec![
+        "lsllllllfff",
+        [
             Value::Long(PLAY),
             Value::String(name.into()),
             Value::Long(PCM_3D),
-        ],
+            Value::Long(1),
+            Value::Long(0),
+            Value::Long(0),
+            Value::Long(0),
+            Value::Long(0),
+        ]
+        .into_iter()
+        .chain(position.map(Value::Float))
+        .collect(),
     )
 }
 
@@ -61,7 +79,22 @@ impl Sound {
         let registered = host
             .entities
             .register_class("Sound", move || Ok(Box::new(actor.clone())))?;
+        if registered {
+            host.sound = Some(sound.clone());
+        }
         Ok(registered.then_some(sound))
+    }
+
+    pub(crate) fn set_camera(&self, position: [f32; 3], [pitch, yaw, roll]: [f32; 3]) {
+        let mut state = self.0.borrow_mut();
+        state.listener.position = Vec3::from_array(position);
+        state.listener.right = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll) * Vec3::X;
+        state.update_spatial_voices();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listener_position(&self) -> [f32; 3] {
+        self.0.borrow().listener.position.to_array()
     }
 }
 
@@ -85,11 +118,20 @@ impl Entity for Sound {
                 let _cached = optional_long(message)?;
                 let fade_ms = optional_long(message)?.unwrap_or(0).max(0) as u32;
                 let mut volume = 1.0;
+                let mut emitter = Emitter::default();
                 if kind == STREAMED_STEREO && looped {
                     let _loop_pause = optional_long(message)?;
                     if message.param_valid() {
                         volume = message.float()?;
                     }
+                } else if kind == PCM_3D {
+                    let mut position = [0.0; 3];
+                    for coordinate in &mut position {
+                        *coordinate = optional_float(message)?.unwrap_or(0.0);
+                    }
+                    emitter.position = Vec3::from_array(position);
+                    emitter.min_distance = optional_float(message)?.unwrap_or(0.0);
+                    emitter.max_distance = optional_float(message)?.unwrap_or(0.0);
                 }
                 Ok(u64::from(state.play(
                     &name,
@@ -100,8 +142,39 @@ impl Entity for Sound {
                         looped,
                         fade_ms,
                         volume,
+                        emitter,
                     },
                 )))
+            }
+            SET_CAMERA_POSITION => {
+                let position = read_position(message)?;
+                if position.is_finite() {
+                    state.listener.position = position;
+                    state.update_spatial_voices();
+                }
+                Ok(0)
+            }
+            SET_CAMERA_ORIENTATION => {
+                let forward = read_position(message)?;
+                let up = read_position(message)?;
+                if let Some(right) = up.cross(forward).try_normalize() {
+                    state.listener.right = right;
+                    state.update_spatial_voices();
+                }
+                Ok(0)
+            }
+            SET_3D_PARAM => {
+                let id = message.long()? as u32;
+                let parameter = message.long()?;
+                let update = match parameter {
+                    1 | 2 => Vec3::splat(message.float()?),
+                    3 => read_position(message)?,
+                    _ => return Ok(0),
+                };
+                if update.is_finite() {
+                    state.update_emitter(id, parameter, update);
+                }
+                Ok(0)
             }
             STOP => {
                 let id = message.long()? as u32;
@@ -241,6 +314,7 @@ struct Voice {
     category: i32,
     gain: f32,
     fade: Option<Fade>,
+    spatial: Option<SpatialVoice>,
 }
 
 impl Voice {
@@ -291,6 +365,7 @@ struct Playback {
     looped: bool,
     fade_ms: u32,
     volume: f32,
+    emitter: Emitter,
 }
 
 struct State {
@@ -298,6 +373,7 @@ struct State {
     rng: Rc<RefCell<Random>>,
     output: Output,
     voices: Vec<Option<Voice>>,
+    listener: Listener,
     master: [f32; 3],
     next_music: usize,
     stamp: u16,
@@ -312,6 +388,7 @@ impl State {
             rng,
             output: Output::Unopened,
             voices: (0..MAX_VOICES).map(|_| None).collect(),
+            listener: Listener::default(),
             master: [0.5; 3],
             next_music: 0,
             stamp: 0,
@@ -352,11 +429,9 @@ impl State {
         }
     }
 
-    fn try_play(&mut self, name: &str, args: Playback) -> Result<u32> {
+    fn try_play(&mut self, name: &str, mut args: Playback) -> Result<u32> {
         let slot = match args.kind {
             STREAMED_STEREO => self.next_music,
-            // Scripted 3D WAV requests use the desktop stereo mixer until
-            // the positional listener is available.
             PCM_3D | PCM_STEREO => {
                 let Some(slot) = (2..self.voices.len()).find(|&i| self.voices[i].is_none()) else {
                     return Ok(0);
@@ -375,10 +450,15 @@ impl State {
                 Some(aliases) => aliases,
                 None => self.aliases.insert(catalog::default_aliases(&self.game)?),
             };
-            aliases
-                .get(name)
-                .and_then(|alias| alias.choose(args.volume, &mut self.rng.borrow_mut()))
-                .unwrap_or((name, args.volume))
+            if let Some(alias) = aliases.get(name)
+                && let Some(chosen) = alias.choose(args.volume, &mut self.rng.borrow_mut())
+            {
+                args.emitter.min_distance = alias.min_distance;
+                args.emitter.max_distance = alias.max_distance;
+                chosen
+            } else {
+                (name, args.volume)
+            }
         };
         let Some(path) = self
             .game
@@ -388,16 +468,25 @@ impl State {
         };
         ensure!(path.is_file(), "sound resource is not a regular file");
         let file = File::open(path).context("open sound resource")?;
-        let Some(mixer) = self.output.mixer() else {
+        let Some(mixer) = self.output.mixer().cloned() else {
             return Ok(0);
         };
-        let player = Player::connect_new(mixer);
+        let (player, queue) = Player::new();
         player.pause();
+        let spatial =
+            (args.kind == PCM_3D).then(|| SpatialVoice::new(args.emitter, &self.listener));
         if args.looped {
-            player
-                .append(Decoder::new_looped(BufReader::new(file)).context("decode looped sound")?);
+            append_source(
+                &player,
+                Decoder::new_looped(BufReader::new(file)).context("decode looped sound")?,
+                spatial.as_ref(),
+            );
         } else {
-            player.append(Decoder::try_from(file).context("decode sound")?);
+            append_source(
+                &player,
+                Decoder::try_from(file).context("decode sound")?,
+                spatial.as_ref(),
+            );
         }
         let mut id = slot as u32 + 1;
         if slot < 2 {
@@ -414,6 +503,7 @@ impl State {
             category: args.category,
             gain: 1.0,
             fade: None,
+            spatial,
         };
         if args.fade_ms > 0 {
             voice.gain = 0.0;
@@ -424,7 +514,35 @@ impl State {
             voice.player.play();
         }
         self.voices[slot] = Some(voice);
+        // Let the mixer read the queued clip's format when it sets up conversion.
+        mixer.add(queue);
         Ok(id)
+    }
+
+    fn update_spatial_voices(&self) {
+        for voice in self.voices.iter().flatten() {
+            if let Some(spatial) = &voice.spatial {
+                spatial.update(&self.listener);
+            }
+        }
+    }
+
+    fn update_emitter(&mut self, id: u32, parameter: i32, update: Vec3) {
+        if let Some(spatial) = self
+            .voices
+            .iter_mut()
+            .flatten()
+            .find(|voice| voice.id == id)
+            .and_then(|voice| voice.spatial.as_mut())
+        {
+            match parameter {
+                1 => spatial.emitter.max_distance = update.x,
+                2 => spatial.emitter.min_distance = update.x,
+                3 => spatial.emitter.position = update,
+                _ => return,
+            }
+            spatial.update(&self.listener);
+        }
     }
 
     fn stop(&mut self, id: u32, fade_ms: u32) {
@@ -462,10 +580,39 @@ impl State {
                 looped: channel.looped,
                 fade_ms: 0,
                 volume: channel.volume,
+                emitter: Emitter::default(),
             };
             self.play(&name, args);
         }
     }
+}
+
+fn append_source(
+    player: &Player,
+    input: impl Source + Send + 'static,
+    spatial: Option<&SpatialVoice>,
+) {
+    if let Some(spatial) = spatial {
+        player.append(spatial.source(input));
+    } else {
+        player.append(input);
+    }
+}
+
+fn read_position(message: &mut Message) -> Result<Vec3> {
+    Ok(Vec3::new(
+        message.float()?,
+        message.float()?,
+        message.float()?,
+    ))
+}
+
+fn optional_float(message: &mut Message) -> Result<Option<f32>> {
+    Ok(message
+        .param_valid()
+        .then(|| message.float())
+        .transpose()?
+        .filter(|value| value.is_finite()))
 }
 
 fn optional_long(message: &mut Message) -> Result<Option<i32>> {

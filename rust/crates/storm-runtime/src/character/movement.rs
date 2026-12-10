@@ -218,6 +218,7 @@ impl Motor {
         &self,
         model: &Playback,
         elapsed: f32,
+        sound_position: [f32; 3],
         effects: &mut Vec<CharacterEffect>,
     ) -> bool {
         let Some(profile) = self
@@ -254,7 +255,9 @@ impl Motor {
             if after < *frame && *frame <= through {
                 match cue {
                     MovementCue::Step => step = true,
-                    MovementCue::Swim => effects.push(CharacterEffect::Sound("swiming")),
+                    MovementCue::Swim => {
+                        effects.push(CharacterEffect::Sound("swiming", sound_position));
+                    }
                 }
             }
         }

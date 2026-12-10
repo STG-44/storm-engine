@@ -12,6 +12,8 @@ pub(super) type Aliases = BTreeMap<String, Alias>;
 pub(super) struct Alias {
     files: Vec<(String, f32)>,
     volume: Option<f32>,
+    pub(super) min_distance: f32,
+    pub(super) max_distance: f32,
 }
 
 impl Alias {
@@ -73,6 +75,10 @@ pub(super) fn load_aliases(game: &GameDirectory, aliases: &mut Aliases, name: &s
             for (key, value) in fields.iter().copied() {
                 if key.eq_ignore_ascii_case("volume") {
                     alias.volume = positive(value);
+                } else if key.eq_ignore_ascii_case("minDistance") {
+                    alias.min_distance = positive(value).unwrap_or(0.0);
+                } else if key.eq_ignore_ascii_case("maxDistance") {
+                    alias.max_distance = positive(value).unwrap_or(0.0);
                 } else if key.eq_ignore_ascii_case("name") && alias.files.len() < 50 {
                     let (file, weight) = value.split_once(',').unwrap_or((value, "1"));
                     if !file.trim().is_empty()

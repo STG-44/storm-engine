@@ -1079,6 +1079,13 @@ fn record_character_sounds(host: &mut crate::NativeHost) -> Result<Rc<RefCell<Ve
             assert_eq!(message.long()?, 77003);
             let alias = message.string()?.to_owned();
             assert_eq!(message.long()?, 1);
+            assert_eq!(message.long()?, 1);
+            for _ in 0..4 {
+                assert_eq!(message.long()?, 0);
+            }
+            for _ in 0..3 {
+                assert!(message.float()?.is_finite());
+            }
             self.0.borrow_mut().push(alias);
             Ok(1)
         }
@@ -2565,6 +2572,7 @@ fn native_player_loads_and_poses_the_character_model_at_a_location_locator() -> 
         .and_then(|view| view.native_pose())
         .context("follow camera")?;
     assert!((eye[0] - 1.0).abs() < 1e-5 && (eye[2] + 2.0 + 3.0 * 0.4_f32.cos()).abs() < 1e-5);
+    assert_eq!(engine.host.sound.as_ref().unwrap().listener_position(), eye);
     let draws = models.draws()?;
     assert_eq!(draws.len(), 2);
     let [first, saber] = &draws[..] else {

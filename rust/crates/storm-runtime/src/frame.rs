@@ -444,11 +444,14 @@ impl Engine {
                 .unwrap_or(EntityId::INVALID);
             for effect in movement.effects {
                 let (target, mut message) = match effect {
-                    CharacterEffect::Sound(name) => {
+                    CharacterEffect::Sound(name, position) => {
                         let Some(sound) = self.host.entities.first_id("Sound") else {
                             continue;
                         };
-                        (sound, crate::sound::character_sound_message(name)?)
+                        (
+                            sound,
+                            crate::sound::character_sound_message(name, position)?,
+                        )
                     }
                     CharacterEffect::Ring(ring) => (ring.owner, ring.message()?),
                     CharacterEffect::Splash([x, y, z]) => (
@@ -674,11 +677,14 @@ impl Engine {
         if let Some(animals) = &self.host.animals {
             animals.update_view(&self.host);
         }
-        let camera_position = self
+        let camera_pose = self
             .host
             .authored_camera()
-            .and_then(|camera| camera.native_pose())
-            .map(|(position, _)| position);
+            .and_then(|camera| camera.native_pose());
+        if let (Some(sound), Some((position, angles))) = (&self.host.sound, camera_pose) {
+            sound.set_camera(position, angles);
+        }
+        let camera_position = camera_pose.map(|(position, _)| position);
         if let Some(effects) = &self.host.location_effects {
             effects.set_camera(camera_position.unwrap_or_default());
         }

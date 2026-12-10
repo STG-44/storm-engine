@@ -82,6 +82,13 @@ pub(crate) struct Pose {
     pub angle: f32,
 }
 
+impl Pose {
+    fn sound_position(self) -> [f32; 3] {
+        let [x, y, z] = self.position;
+        [x, y + 1.0, z]
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CharacterView {
     pub location: EntityId,
@@ -661,7 +668,7 @@ pub(crate) struct CharacterStep {
 }
 
 pub(crate) enum CharacterEffect {
-    Sound(&'static str),
+    Sound(&'static str, [f32; 3]),
     Splash([f32; 3]),
     Ring(RingRequest),
 }
@@ -1202,19 +1209,22 @@ impl Actor {
             if surface > y + 0.01 {
                 jump.entered_water = true;
                 self.water.enter_from_jump(surface);
-                effects.push(CharacterEffect::Sound("jump_water"));
+                effects.push(CharacterEffect::Sound(
+                    "jump_water",
+                    self.pose.sound_position(),
+                ));
                 effects.push(CharacterEffect::Splash([x, surface - 0.01, z]));
             }
         }
         let (position, landed) = jump.advance(seconds);
-        self.pose.position = position.to_array();
         if landed {
             if !jump.entered_water {
-                effects.push(CharacterEffect::Sound("jump"));
+                effects.push(CharacterEffect::Sound("jump", self.pose.sound_position()));
             }
             self.jump = None;
             self.motor.teleport();
         }
+        self.pose.position = position.to_array();
         Ok(())
     }
 
@@ -1440,7 +1450,10 @@ impl Actor {
                 stance.transferred = true;
             }
         } else {
-            if self.motor.queue_movement_sounds(model, elapsed, effects)
+            let sound_position = self.pose.sound_position();
+            if self
+                .motor
+                .queue_movement_sounds(model, elapsed, sound_position, effects)
                 && !self.water.is_swimming()
             {
                 let [x, y, z] = self.pose.position;
@@ -1448,7 +1461,7 @@ impl Actor {
                     Some(sea) if sea.sample(x, z)?.height > y => "step_water",
                     _ => self.motor.ground_step_sound(patch),
                 };
-                effects.push(CharacterEffect::Sound(name));
+                effects.push(CharacterEffect::Sound(name, sound_position));
             }
             model.seconds += elapsed;
         }
@@ -1481,6 +1494,7 @@ impl Actor {
             return Ok(u64::from(crate::sound::play_character_sound(
                 context,
                 message.string()?,
+                self.pose.sound_position(),
             )?));
         }
         let success = match message.long()? {
@@ -1775,7 +1789,11 @@ impl Actor {
                 "issetbalde" => self.equipment.saber_equipped(),
                 "isactive" => self.published,
                 "isdead" => false,
-                "playsound" => crate::sound::play_character_sound(context, message.string()?)?,
+                "playsound" => crate::sound::play_character_sound(
+                    context,
+                    message.string()?,
+                    self.pose.sound_position(),
+                )?,
                 "findforvardlocator" => {
                     let group = message.string()?;
                     let name = self.forward_locator(context, group);
