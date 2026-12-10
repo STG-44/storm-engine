@@ -403,9 +403,10 @@ impl Engine {
                 .attribute_root(location)
                 .is_none_or(|root| store.as_dword(root, Some("swimming"), 1) != 0)
         })?;
-        let sea = can_swim
-            .then(|| self.host.entities.first_id("sea"))
-            .flatten()
+        let sea = self
+            .host
+            .entities
+            .first_id("sea")
             .and_then(|id| self.host.sea_surface(id));
         let mut message = Message::new("f", vec![MessageValue::Float(delta as f32 * 0.001)])?;
         self.runtime.emit(
@@ -433,6 +434,7 @@ impl Engine {
                 step,
                 &self.host.entities,
                 sea.as_ref(),
+                can_swim,
             )?;
             let location_effects = self
                 .host

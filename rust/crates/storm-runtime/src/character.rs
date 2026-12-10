@@ -13,6 +13,7 @@ use crate::{
     controls::Controls,
     location::{LocationCollisions, LocationNavigation},
     model::{IDENTITY, Models},
+    sea::Surface,
     water_rings::{self, RingRequest},
 };
 use anyhow::{Context, Result, bail};
@@ -235,7 +236,8 @@ impl Characters {
         patch: Option<&Rc<LocationPatch>>,
         delta: u32,
         manager: &EntityManager,
-        sea: Option<&crate::sea::Surface>,
+        sea: Option<&Surface>,
+        swimming_enabled: bool,
     ) -> Result<CharacterStep> {
         let actors = {
             let rooms = self.0.rooms.borrow();
@@ -249,16 +251,17 @@ impl Characters {
         };
         let elapsed = delta as f32 * 0.001;
         let controls = self.0.input.get();
+        let swimming_sea = sea.filter(|_| swimming_enabled);
         let mut steps = Vec::with_capacity(actors.len());
         let mut result = CharacterStep::default();
         for (id, actor) in actors {
             let (motion, notice) = {
                 let mut actor = actor.try_borrow_mut()?;
                 let (mut motion, notice) = actor.prepare_move(patch, controls, elapsed, manager);
-                if let Some(splash) = actor.advance_jump(elapsed, sea)? {
+                if let Some(splash) = actor.advance_jump(elapsed, swimming_sea)? {
                     result.effects.push(CharacterEffect::Splash(splash));
                 }
-                if let Some(ring) = actor.advance_water(motion.as_mut(), elapsed, sea)? {
+                if let Some(ring) = actor.advance_water(motion.as_mut(), elapsed, swimming_sea)? {
                     result.effects.push(CharacterEffect::Ring(ring));
                 }
                 (motion, notice)
@@ -275,7 +278,7 @@ impl Characters {
         );
         for (id, actor, motion) in steps {
             let mut actor = actor.try_borrow_mut()?;
-            if let Some(notice) = actor.finish_move(patch.map(Rc::as_ref), motion, delta)? {
+            if let Some(notice) = actor.finish_move(patch.map(Rc::as_ref), motion, delta, sea)? {
                 result.events.push(notice.with_actor(id)?);
             }
             actor.check_detectors(elapsed, &mut result.events)?;
@@ -497,13 +500,51 @@ impl Playback {
                 )
             })
     }
+
+    fn advance_jump(
+        &mut self,
+        seconds: f32,
+        airborne: bool,
+        position: [f32; 3],
+        sea: Option<&Surface>,
+    ) -> Result<()> {
+        let Some(jump) = &mut self.jump else {
+            return Ok(());
+        };
+        let span = jump.action.span();
+        let limit = match jump.phase {
+            JumpPhase::Flight { pause } if airborne => pause,
+            _ => span,
+        };
+        jump.advance =
+            (jump.advance + seconds * self.source.skeleton.fps * jump.action.speed).min(limit);
+        if seconds > 0.0
+            && !airborne
+            && matches!(jump.phase, JumpPhase::Flight { .. })
+            && jump.advance >= span
+            && let Some(action) = self.source.action(jump::landing_action(position, sea)?)
+        {
+            self.jump = Some(JumpPlayback {
+                action,
+                advance: 0.0,
+                phase: JumpPhase::Landing,
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
 struct JumpPlayback {
     action: Action,
     advance: f32,
-    pause: f32,
+    phase: JumpPhase,
+}
+
+#[derive(Clone, Copy)]
+enum JumpPhase {
+    Flight { pause: f32 },
+    Landing,
 }
 
 #[derive(Clone, Copy)]
@@ -1124,16 +1165,14 @@ impl Actor {
         model.jump = model.source.action("jump").map(|action| JumpPlayback {
             action,
             advance: 0.0,
-            pause: model.source.jump_pause_frame(action),
+            phase: JumpPhase::Flight {
+                pause: model.source.jump_pause_frame(action),
+            },
         });
         self.jump = Some(jump);
     }
 
-    fn advance_jump(
-        &mut self,
-        seconds: f32,
-        sea: Option<&crate::sea::Surface>,
-    ) -> Result<Option<[f32; 3]>> {
+    fn advance_jump(&mut self, seconds: f32, sea: Option<&Surface>) -> Result<Option<[f32; 3]>> {
         let Some(jump) = &mut self.jump else {
             return Ok(None);
         };
@@ -1169,7 +1208,7 @@ impl Actor {
         &mut self,
         motion: Option<&mut Motion>,
         elapsed: f32,
-        sea: Option<&crate::sea::Surface>,
+        sea: Option<&Surface>,
     ) -> Result<Option<RingRequest>> {
         if !self.published {
             return Ok(None);
@@ -1343,6 +1382,7 @@ impl Actor {
         patch: Option<&LocationPatch>,
         motion: Option<Motion>,
         delta: u32,
+        sea: Option<&Surface>,
     ) -> Result<Option<CharacterNotice>> {
         let (Some(model), Some(models)) = (&mut self.model, &self.models) else {
             return Ok(None);
@@ -1372,14 +1412,8 @@ impl Actor {
             models.set_matrix(model.id, pose_matrix(pose))?;
             self.active_seconds += f64::from(delta) * 0.001;
         }
-        if let Some(jump) = &mut model.jump {
-            let limit = if self.jump.is_some() {
-                jump.pause
-            } else {
-                jump.action.span()
-            };
-            jump.advance =
-                (jump.advance + elapsed * model.source.skeleton.fps * jump.action.speed).min(limit);
+        if model.jump.is_some() {
+            model.advance_jump(elapsed, self.jump.is_some(), self.pose.position, sea)?;
         } else if let Some(stance) = &mut model.stance {
             let before_end = stance.advance < stance.action.span();
             stance.advance += elapsed * model.source.skeleton.fps * stance.action.speed;

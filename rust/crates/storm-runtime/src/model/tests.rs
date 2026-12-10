@@ -475,27 +475,10 @@ fn player_fixture() -> Result<Files> {
             ],
         ),
     )?;
-    let mut skeleton = [4_u32, 1, 10.0_f32.to_bits(), u32::MAX]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect::<Vec<_>>();
-    for pos in [
-        [0.0_f32; 3],
-        [0.0; 3],
-        [0.3, 0.0, 0.0],
-        [0.6, 0.0, 0.0],
-        [0.9, 0.0, 0.0],
-    ] {
-        skeleton.extend(pos.into_iter().flat_map(f32::to_le_bytes));
-    }
-    for _ in 0..4 {
-        skeleton.extend(
-            [0.0_f32, 0.0, 0.0, 1.0]
-                .into_iter()
-                .flat_map(f32::to_le_bytes),
-        );
-    }
-    std::fs::write(animations.join("hero.an"), skeleton)?;
+    write_hero_skeleton(
+        &animations,
+        &[[0.0; 3], [0.3, 0.0, 0.0], [0.6, 0.0, 0.0], [0.9, 0.0, 0.0]],
+    )?;
     std::fs::write(
         animations.join("hero.ani"),
         "animation=hero.an\n[idle_1]\nstart_time=0\nend_time=2\n[gesture]\nstart_time=2\nend_time=3\ntype=reverse\n",
@@ -507,6 +490,25 @@ fn player_fixture() -> Result<Files> {
         with_labels(&empty, &[("rld", "entry", [1.0, 4.0, -2.0])]),
     )?;
     Ok(files)
+}
+
+fn write_hero_skeleton(directory: &std::path::Path, keys: &[[f32; 3]]) -> Result<()> {
+    let mut skeleton = [keys.len() as u32, 1, 10.0_f32.to_bits(), u32::MAX]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    for pos in std::iter::once([0.0_f32; 3]).chain(keys.iter().copied()) {
+        skeleton.extend(pos.into_iter().flat_map(f32::to_le_bytes));
+    }
+    for _ in keys {
+        skeleton.extend(
+            [0.0_f32, 0.0, 0.0, 1.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+    }
+    std::fs::write(directory.join("hero.an"), skeleton)?;
+    Ok(())
 }
 
 fn quay_fixture() -> Result<Files> {
@@ -1310,6 +1312,130 @@ fn native_water_rings_expand_follow_the_surface_and_reuse_expired_slots() -> Res
     assert_eq!(engine.host.water_rings_draws()[0].vertices.len(), 25 * 9);
     engine.emit_event("erase_rings", &mut msg)?;
     assert!(engine.host.water_rings_draws().is_empty());
+    Ok(())
+}
+
+#[test]
+fn native_jump_recovery_selects_the_landing_clip_from_sea_depth() -> Result<()> {
+    let files = inclined_quay_fixture(2.0, -2.0)?;
+    write_wave_frames(&files.0)?;
+    let resource = files.0.join("RESOURCE");
+    let animations = resource.join("animation");
+    write_hero_skeleton(&animations, &[[0.0; 3]; 10])?;
+    std::fs::write(
+        animations.join("hero.ani"),
+        r#"animation=hero.an
+        [idle_1]
+        start_time=0
+        end_time=1
+        [walk]
+        start_time=1
+        end_time=2
+        loop=true
+        data = "Walk speed", "1.8"
+        [jump]
+        start_time=2
+        end_time=4
+        event = "Jump pause",50%,always
+        [fall_land]
+        start_time=5
+        end_time=7
+        speed=0.3
+        loop=false
+        [fall_water]
+        start_time=7
+        end_time=9
+        speed=0.3
+        loop=false
+        "#,
+    )?;
+    let model_dir = resource.join("MODELS");
+    std::fs::copy(
+        model_dir.join("locators.gm"),
+        model_dir.join("quay_jump.gm"),
+    )?;
+    std::fs::write(
+        files.0.join("main.c"),
+        r#"
+        object loc, player, water;
+        #event_handler("shallow", "Shallow");
+        void Shallow() { SendMessage(player, "lffff", 30211, 2.0, 0.0, 3.0, 0.0); }
+        void Main() {
+            loc.swimming = 0;
+            CreateEntity(&loc, "location");
+            SendMessage(loc, "ls", 30120, "quay");
+            SendMessage(loc, "ls", 30122, "quay_jump");
+            CreateEntity(&water, "sea");
+            LayerAddObject(1, &water, 65530);
+            water.Sea2.Amp1 = 0.1;
+            water.Sea2.Amp2 = 0.0;
+            water.MaxSeaHeight = 2.0;
+            CreateEntity(&player, "Player");
+            SendMessage(player, "lss", 30200, "hero", "hero");
+            SendMessage(player, "lffff", 30211, 2.0, 0.0, 4.5, 0.0);
+            MapControl(CreateControl("ChrJump"), 84);
+            MapControl(CreateControl("ChrForward"), 87);
+            MapControl(CreateControl("ChrRun"), 16);
+        }
+    "#,
+    )?;
+    let game = GameDirectory::open(&files.0)?;
+    let mut host = NativeHost::new()?;
+    let models = Models::register(&mut host, game.clone())?;
+    let mut engine =
+        crate::Startup::load(&game)?.engine(&game, crate::ScriptEncoding::Utf8, host)?;
+    engine.register_service(models.clone())?;
+    engine.frame(0)?;
+    let player = engine.host.entities.first_id("Player").unwrap();
+    let sea = engine.host.entities.first_id("sea").unwrap();
+    let pose = |engine: &crate::Engine| {
+        engine
+            .host
+            .characters
+            .as_ref()
+            .unwrap()
+            .pose(player)
+            .unwrap()
+    };
+    let frame = || -> Result<f32> { Ok(models.draws()?[0].character_frame.unwrap()) };
+    let press = |engine: &mut crate::Engine, code, pressed| {
+        engine.control_input(crate::ControlInput::Button { code, pressed });
+    };
+    press(&mut engine, 16, true);
+    for (deep, first_frame) in [(true, 7.0), (false, 5.0)] {
+        if !deep {
+            engine.emit_event("shallow", &mut Message::new("", vec![])?)?;
+        }
+        press(&mut engine, 84, true);
+        let mut saw_pause = false;
+        for _ in 0..20 {
+            engine.frame(100)?;
+            let frame = frame()?;
+            saw_pause |= frame == 3.0;
+            if frame == first_frame {
+                break;
+            }
+        }
+        assert!(saw_pause);
+        assert_eq!(frame()?, first_frame);
+        let [x, y, z] = pose(&engine).position;
+        let depth = engine.host.sea_surface(sea).unwrap().sample(x, z)?.height - y;
+        assert!(depth > 0.0 && (depth > 0.8) == deep, "depth {depth}");
+        assert!(engine.host.character_splashes_draw().is_none());
+        press(&mut engine, 84, false);
+        press(&mut engine, 87, true);
+        for _ in 0..4 {
+            engine.frame(100)?;
+            assert!((pose(&engine).position[2] - z).abs() < 1e-5);
+        }
+        assert!(frame()? > first_frame);
+        for _ in 0..9 {
+            engine.frame(100)?;
+        }
+        assert!(pose(&engine).position[2] > z + 0.1);
+        press(&mut engine, 87, false);
+        engine.frame(100)?;
+    }
     Ok(())
 }
 

@@ -1,12 +1,27 @@
 //! Player jump tracks from the authored jump model and PTC landing surface.
 use super::Pose;
-use crate::location::{TraceMesh, walk};
+use crate::{
+    location::{TraceMesh, walk},
+    sea::Surface,
+};
+use anyhow::Result;
 use glam::Vec3;
 use storm_formats::location_patch::LocationPatch;
 
 const MAX_POINTS: usize = 50;
 const TIMESTEP: f32 = 5.0 / MAX_POINTS as f32;
 const SPEED: f32 = 3.3;
+const WATER_LANDING_DEPTH: f32 = 0.8;
+
+pub(super) fn landing_action([x, y, z]: [f32; 3], sea: Option<&Surface>) -> Result<&'static str> {
+    if let Some(sea) = sea
+        && sea.sample(x, z)?.height - y > WATER_LANDING_DEPTH
+    {
+        Ok("fall_water")
+    } else {
+        Ok("fall_land")
+    }
+}
 
 pub(super) struct Jump {
     points: Vec<Vec3>,
