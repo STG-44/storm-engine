@@ -126,7 +126,7 @@ impl ModelScenes {
             *count += 1;
             ensure!(
                 *count
-                    <= if draw.part == DrawPart::Character {
+                    <= if matches!(draw.part, DrawPart::Character | DrawPart::CharacterItem) {
                         MAX_CONFIGURED_SCENES
                     } else {
                         16
@@ -176,6 +176,8 @@ impl ModelScenes {
                     ModelScene::instanced(gpu, self.format, &draw.asset)?
                 } else if matches!(draw.part, DrawPart::MenuItem(..)) {
                     ModelScene::menu(gpu, self.format, &draw.asset)?
+                } else if draw.part == DrawPart::CharacterItem {
+                    ModelScene::character_item(gpu, self.format, &draw.asset)?
                 } else if draw.part == DrawPart::LocationGeometry {
                     ModelScene::location_geometry(gpu, self.format, &draw.asset)?
                 } else if draw.part == DrawPart::LocationWindows {
@@ -216,7 +218,7 @@ impl ModelScenes {
             scene.set_ambient_light(draw.ambient_light);
             let lights = draw.point_lights.as_deref().unwrap_or_default();
             let [x, y, z] = [draw.matrix[12], draw.matrix[13], draw.matrix[14]];
-            let origin = if draw.part == DrawPart::Character {
+            let origin = if matches!(draw.part, DrawPart::Character | DrawPart::CharacterItem) {
                 [x, y, z]
             } else {
                 camera_position
@@ -249,6 +251,7 @@ impl ModelScenes {
             let keep = match owner.part {
                 DrawPart::Body
                 | DrawPart::Character
+                | DrawPart::CharacterItem
                 | DrawPart::LocationGeometry
                 | DrawPart::LocationWindows
                 | DrawPart::LocationWaterfall

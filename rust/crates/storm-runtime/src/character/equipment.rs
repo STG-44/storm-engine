@@ -137,12 +137,16 @@ impl Equipment {
             pose_matrix(pose),
             attachments.map(|(_, socket)| socket),
         );
-        for ((id, _), matrix) in attachments.into_iter().zip(matrices) {
+        for (slot, ((id, _), matrix)) in attachments.into_iter().zip(matrices).enumerate() {
             if let (Some(id), Some(matrix)) = (id, matrix)
                 && let Some(mut draw) = models.loaded(id)?
             {
                 draw.matrix = matrix;
-                draw.part = DrawPart::Character;
+                draw.part = if slot < MOUNTS.len() {
+                    DrawPart::Character
+                } else {
+                    DrawPart::CharacterItem
+                };
                 models.queue_draw(draw)?;
             }
         }

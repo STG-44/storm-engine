@@ -180,6 +180,12 @@ fn model_color(input: Output, base: vec3<f32>) -> vec3<f32> {
     return vec4(color, 1.0);
 }
 
+@fragment fn character_item_fragment(input: Output) -> @location(0) vec4<f32> {
+    // EnvAmmoShader reserves the base texture's alpha for environment reflection.
+    let texel = textureSample(surface, surface_sampler, input.uv);
+    return vec4(model_color(input, texel.rgb), 1.0);
+}
+
 @fragment fn location_windows_fragment(input: Output) -> @location(0) vec4<f32> {
     let texel = textureSample(surface, surface_sampler, input.uv);
     return vec4(model_color(input, texel.rgb), texel.a);

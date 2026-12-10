@@ -2720,7 +2720,7 @@ fn character_item_cues_attach_a_model_at_an_animated_locator_and_remove_it() -> 
     assert_eq!(trace.borrow().as_slice(), ["set:-1"]);
     engine.frame(60)?;
     let cup = item()?.context("cup at the first item marker")?;
-    assert_eq!(cup.part, DrawPart::Character);
+    assert_eq!(cup.part, DrawPart::CharacterItem);
     assert!((cup.matrix[12] - 0.67).abs() < 1e-5);
     assert!((cup.matrix[13] - 5.65).abs() < 1e-5);
     assert_eq!(cup.matrix[14], -2.0);

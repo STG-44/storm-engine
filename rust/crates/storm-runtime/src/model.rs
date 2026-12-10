@@ -28,6 +28,7 @@ const MAX_DRAWS: usize = 256;
 pub enum DrawPart {
     Body,
     Character,
+    CharacterItem,
     LocationGeometry,
     LocationWindows,
     LocationWaterfall,

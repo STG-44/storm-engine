@@ -624,6 +624,7 @@ struct DrawMesh {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Material {
     Opaque,
+    CharacterItem,
     Menu,
     LocationGeometry,
     LocationWindows,
@@ -836,6 +837,14 @@ fn model_camera_group(
 impl ModelScene {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
         Self::with_material(gpu, format, asset, Material::Opaque, 0)
+    }
+
+    pub fn character_item(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        asset: &ModelAsset,
+    ) -> Result<Self> {
+        Self::with_material(gpu, format, asset, Material::CharacterItem, 0)
     }
 
     pub fn menu(gpu: &Gpu, format: wgpu::TextureFormat, asset: &ModelAsset) -> Result<Self> {
@@ -1177,8 +1186,11 @@ impl ModelScene {
         let depth = Some(opaque_depth());
         let target = Some(wgpu::ColorTargetState {
             format,
-            blend: (!matches!(material, Material::Opaque | Material::LocationGeometry))
-                .then_some(wgpu::BlendState::ALPHA_BLENDING),
+            blend: (!matches!(
+                material,
+                Material::Opaque | Material::CharacterItem | Material::LocationGeometry
+            ))
+            .then_some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1239,6 +1251,7 @@ impl ModelScene {
                 module: &shader,
                 entry_point: Some(match material {
                     Material::Opaque | Material::LocationGeometry => "fragment_main",
+                    Material::CharacterItem => "character_item_fragment",
                     Material::Menu => "menu_fragment",
                     Material::LocationWindows => "location_windows_fragment",
                     Material::LocationWaterfall => "location_waterfall_fragment",

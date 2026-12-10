@@ -2,6 +2,55 @@ use super::*;
 
 #[test]
 #[ignore = "requires a native GPU or software Vulkan"]
+fn character_item_draws_an_opaque_surface_with_zero_texture_alpha() -> Result<()> {
+    let mut asset = ModelAsset::sail_demo()?;
+    let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
+    texture.extend([0, 255, 0, 0]);
+    asset.textures[0] = storm_formats::texture::Texture::read(&texture)?;
+    asset.meshes = vec![assets::Mesh {
+        lighting: None,
+        ship_node: None,
+        dynamic: None,
+        vertices: [[-1.0, -1.0, 0.0], [0.0, 1.0, 0.0], [1.0, -1.0, 0.0]]
+            .map(|position| ModelVertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5; 2],
+                uv1: [0.5; 2],
+                color: [1.0; 4],
+            })
+            .into(),
+        indices: vec![0, 1, 2],
+        texture: 0,
+        sail: None,
+        rigging: None,
+    }];
+    let instance = crate::create_instance(wgpu::Backends::PRIMARY)?;
+    let gpu = pollster::block_on(Gpu::request(&instance, None))?;
+    let camera = OrbitCamera::from_native_view(
+        [0.0, 0.0, -4.0],
+        [0.0; 3],
+        [0.0, 1.0, 0.0],
+        1.3,
+        [0.1, 50.0],
+    )?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let render = |mut scene: ModelScene| -> Result<usize> {
+        scene.set_native_model_matrix(Some(Mat4::IDENTITY.to_cols_array()))?;
+        let image = crate::render_models_offscreen(&gpu, &mut [scene], &camera, 192, 108, 0.0)?;
+        Ok(image
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] == 0 && p[1] > 120 && p[2] == 0)
+            .count())
+    };
+    assert_eq!(render(ModelScene::new(&gpu, format, &asset)?)?, 0);
+    assert!(render(ModelScene::character_item(&gpu, format, &asset)?)? > 100);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native GPU or software Vulkan"]
 fn location_geometry_keeps_only_clockwise_faces() -> Result<()> {
     let mut asset = ModelAsset::sail_demo()?;
     let mut texture = [0u32, 1, 1, 1, 21, 4].map(u32::to_le_bytes).concat();
